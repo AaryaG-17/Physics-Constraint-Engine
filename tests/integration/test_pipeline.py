@@ -44,20 +44,20 @@ class TestPceRunEndToEnd:
     def test_run_returns_zone_map(self, tmp_path):
         with self._mock_fetch():
             zm = run("TIC_25155310", observation_baseline_days=27.0,
-                     n_mc_samples=1000, seed=42)
+                     n_mc_samples=1000, seed=42, cache_dir=tmp_path)
         assert isinstance(zm, ZoneMap)
 
     def test_run_star_id_normalised(self, tmp_path):
         with self._mock_fetch():
             zm = run("25155310", observation_baseline_days=27.0,
-                     n_mc_samples=1000, seed=42)
+                     n_mc_samples=1000, seed=42, cache_dir=tmp_path)
         assert zm.star_id == "TIC_25155310"
 
     def test_run_metadata_correct(self, tmp_path):
         with self._mock_fetch():
             zm = run("TIC_25155310", observation_baseline_days=27.0,
                      min_transits=2, min_transit_depth=200e-6,
-                     n_mc_samples=1000, seed=99)
+                     n_mc_samples=1000, seed=99, cache_dir=tmp_path)
         assert zm.observation_baseline_days == pytest.approx(27.0)
         assert zm.min_transits == 2
         assert zm.min_transit_depth == pytest.approx(200e-6)
@@ -68,10 +68,10 @@ class TestPceRunEndToEnd:
         """Same seed → same zone bounds."""
         with self._mock_fetch():
             zm1 = run("TIC_25155310", 27.0, n_mc_samples=1000, seed=42,
-                      force_refetch=True)
+                      force_refetch=True, cache_dir=tmp_path)
         with self._mock_fetch():
             zm2 = run("TIC_25155310", 27.0, n_mc_samples=1000, seed=42,
-                      force_refetch=True)
+                      force_refetch=True, cache_dir=tmp_path)
         assert zm1.zone1.period_min == pytest.approx(zm2.zone1.period_min)
         assert zm1.zone1.period_max == pytest.approx(zm2.zone1.period_max)
 
@@ -83,6 +83,7 @@ class TestPceRunEndToEnd:
                 n_mc_samples=1000,
                 seed=1,
                 force_refetch=True,
+                cache_dir=tmp_path,
             )
 
         with self._mock_fetch():
@@ -92,6 +93,7 @@ class TestPceRunEndToEnd:
                 n_mc_samples=1000,
                 seed=2,
                 force_refetch=True,
+                cache_dir=tmp_path,
             )
 
         # Deterministic physical bounds remain identical across seeds.
@@ -106,7 +108,8 @@ class TestPceRunEndToEnd:
 
     def test_run_zone1_inside_zone2(self, tmp_path):
         with self._mock_fetch():
-            zm = run("TIC_25155310", 27.0, n_mc_samples=1000, seed=42)
+            zm = run("TIC_25155310", 27.0, n_mc_samples=1000, seed=42,
+                     cache_dir=tmp_path)
         assert zm.zone1.period_min >= zm.zone2.period_min
         assert zm.zone1.period_max <= zm.zone2.period_max
         assert zm.zone1.duration_min >= zm.zone2.duration_min
@@ -116,12 +119,13 @@ class TestPceRunEndToEnd:
         """Zone 1 period_max can't exceed observation_baseline / min_transits."""
         with self._mock_fetch():
             zm = run("TIC_25155310", 27.0, min_transits=2,
-                     n_mc_samples=1000, seed=42)
+                     n_mc_samples=1000, seed=42, cache_dir=tmp_path)
         assert zm.zone1.period_max <= 13.5
 
     def test_run_zone1_physical_bounds(self, tmp_path):
         with self._mock_fetch():
-            zm = run("TIC_25155310", 27.0, n_mc_samples=1000, seed=42)
+            zm = run("TIC_25155310", 27.0, n_mc_samples=1000, seed=42,
+                     cache_dir=tmp_path)
         assert zm.zone1.period_min > 0
         assert zm.zone1.duration_min > 0
         assert zm.zone1.depth_min > 0
@@ -129,7 +133,8 @@ class TestPceRunEndToEnd:
 
     def test_run_mdwarf(self, tmp_path):
         with patch("pce.fetcher._query_tic8", return_value=MOCK_TIC8_ROW_MDWARF):
-            zm = run("TIC_99999002", 27.0, n_mc_samples=1000, seed=42)
+            zm = run("TIC_99999002", 27.0, n_mc_samples=1000, seed=42,
+                     cache_dir=tmp_path)
         assert isinstance(zm, ZoneMap)
         assert zm.zone1.period_min > 0
         assert zm.zone1.period_max <= 13.5
@@ -138,19 +143,21 @@ class TestPceRunEndToEnd:
         """Requiring 3 transits should give smaller period_max than 2."""
         with self._mock_fetch():
             zm2 = run("TIC_25155310", 27.0, min_transits=2,
-                      n_mc_samples=1000, seed=42, force_refetch=True)
+                      n_mc_samples=1000, seed=42, force_refetch=True,
+                      cache_dir=tmp_path)
         with self._mock_fetch():
             zm3 = run("TIC_25155310", 27.0, min_transits=3,
-                      n_mc_samples=1000, seed=42, force_refetch=True)
+                      n_mc_samples=1000, seed=42, force_refetch=True,
+                      cache_dir=tmp_path)
         assert zm3.zone1.period_max < zm2.zone1.period_max
 
     def test_run_longer_baseline_larger_pmax(self, tmp_path):
         with self._mock_fetch():
             zm_short = run("TIC_25155310", 27.0,  n_mc_samples=1000,
-                           seed=42, force_refetch=True)
+                           seed=42, force_refetch=True, cache_dir=tmp_path)
         with self._mock_fetch():
             zm_long  = run("TIC_25155310", 365.0, n_mc_samples=1000,
-                           seed=42, force_refetch=True)
+                           seed=42, force_refetch=True, cache_dir=tmp_path)
         assert zm_long.zone1.period_max > zm_short.zone1.period_max
 
 

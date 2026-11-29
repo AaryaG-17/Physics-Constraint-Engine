@@ -70,3 +70,6 @@ desktop.ini
 dist/
 build/
 *.egg
+# Generated PCE and TLS run outputs
+data/pce_runs/
+data/tls_runs/
