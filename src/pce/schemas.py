@@ -351,6 +351,38 @@ class ZoneBounds(BaseModel):
 # Stage 5 output — TLS Config (final pipeline output)
 # ---------------------------------------------------------------------------
 
+class StellarSummary(BaseModel):
+    """
+    The stellar values the PCE bounds were built from, as plain floats.
+
+    Only mass and radius affect the bounds, so only they are recorded.
+    Plain floats (not astropy Quantities) so the summary serialises to JSON
+    as numbers. Units: mass in M_sun, radius in R_sun.
+    """
+
+    mass_msun: float = Field(..., gt=0, description="Stellar mass [M_sun]")
+    mass_err_lo_msun: float = Field(..., ge=0, description="Lower mass uncertainty [M_sun]")
+    mass_err_hi_msun: float = Field(..., ge=0, description="Upper mass uncertainty [M_sun]")
+    radius_rsun: float = Field(..., gt=0, description="Stellar radius [R_sun]")
+    radius_err_lo_rsun: float = Field(..., ge=0, description="Lower radius uncertainty [R_sun]")
+    radius_err_hi_rsun: float = Field(..., ge=0, description="Upper radius uncertainty [R_sun]")
+    fetch_timestamp: datetime = Field(
+        ..., description="UTC time the stellar parameters were fetched from the catalog"
+    )
+
+    @classmethod
+    def from_parameters(cls, sp: "StellarParameters") -> "StellarSummary":
+        return cls(
+            mass_msun=float(sp.mass.to(u.M_sun).value),
+            mass_err_lo_msun=float(sp.mass_err_lo.to(u.M_sun).value),
+            mass_err_hi_msun=float(sp.mass_err_hi.to(u.M_sun).value),
+            radius_rsun=float(sp.radius.to(u.R_sun).value),
+            radius_err_lo_rsun=float(sp.radius_err_lo.to(u.R_sun).value),
+            radius_err_hi_rsun=float(sp.radius_err_hi.to(u.R_sun).value),
+            fetch_timestamp=sp.fetch_timestamp,
+        )
+
+
 class ZoneMap(BaseModel):
     """
     Final PCE output — TLS-ready zone configuration for one star.
@@ -380,6 +412,7 @@ class ZoneMap(BaseModel):
     min_transits: int = Field(..., ge=2, description="Minimum transits required for detection")
     min_transit_depth: float = Field(..., gt=0, description="Minimum detectable depth [dimensionless]")
     catalog_source: str = Field(..., description="Stellar parameter source: 'TIC-8', 'Gaia', or 'TIC-8+Gaia'")
+    stellar: StellarSummary = Field(..., description="Stellar mass and radius used to build these bounds")
     generated_at: datetime = Field(
         default_factory=datetime.utcnow,
         description="UTC timestamp when this ZoneMap was generated",

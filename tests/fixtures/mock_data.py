@@ -205,6 +205,10 @@ def make_stellar_params(
 # Pre-built instances for convenience
 STELLAR_PARAMS_SOLAR = make_stellar_params()
 
+from pce.schemas import StellarSummary  # noqa: E402
+
+STELLAR_SUMMARY_SOLAR = StellarSummary.from_parameters(STELLAR_PARAMS_SOLAR)
+
 STELLAR_PARAMS_MDWARF = make_stellar_params(
     tic_id="TIC_99999002",
     mass=0.35,       mass_err_lo=0.03,  mass_err_hi=0.03,

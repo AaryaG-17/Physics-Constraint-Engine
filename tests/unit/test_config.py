@@ -14,11 +14,11 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, "src")
 
-from pce.schemas import ZoneBounds, ZoneMap
+from pce.schemas import StellarSummary, ZoneBounds, ZoneMap
 from pce.config import build_tls_config
 from pce.classifier import classify_zones
 from pce.sampler import run_monte_carlo
-from tests.fixtures.mock_data import STELLAR_PARAMS_SOLAR
+from tests.fixtures.mock_data import STELLAR_PARAMS_SOLAR, STELLAR_SUMMARY_SOLAR
 
 
 # ---------------------------------------------------------------------------
@@ -40,7 +40,7 @@ def _default_zone_map(**overrides) -> ZoneMap:
         observation_baseline_days=27.0,
         min_transits=2,
         min_transit_depth=200e-6,
-        catalog_source="TIC-8",
+        catalog_source="TIC-8", stellar=STELLAR_SUMMARY_SOLAR,
     )
     kwargs.update(overrides)
     return build_tls_config(**kwargs)
@@ -125,7 +125,7 @@ class TestZoneBoundsPassthrough:
             zone1=z1, zone2=z2, zone3=z3,
             star_id="TIC_25155310", n_samples=1000, seed=42,
             observation_baseline_days=27.0, min_transits=2,
-            min_transit_depth=200e-6, catalog_source="TIC-8",
+            min_transit_depth=200e-6, catalog_source="TIC-8", stellar=STELLAR_SUMMARY_SOLAR,
         )
         assert zm.zone1.period_min == pytest.approx(z1.period_min)
         assert zm.zone1.period_max == pytest.approx(z1.period_max)
@@ -136,7 +136,7 @@ class TestZoneBoundsPassthrough:
             zone1=z1, zone2=z2, zone3=z3,
             star_id="TIC_25155310", n_samples=1000, seed=42,
             observation_baseline_days=27.0, min_transits=2,
-            min_transit_depth=200e-6, catalog_source="TIC-8",
+            min_transit_depth=200e-6, catalog_source="TIC-8", stellar=STELLAR_SUMMARY_SOLAR,
         )
         assert zm.zone2.duration_min == pytest.approx(z2.duration_min)
         assert zm.zone2.duration_max == pytest.approx(z2.duration_max)
@@ -181,10 +181,56 @@ class TestTlsUsagePattern:
             observation_baseline_days=27.0,
             min_transits=2,
             min_transit_depth=200e-6,
-            catalog_source="TIC-8",
+            catalog_source="TIC-8", stellar=STELLAR_SUMMARY_SOLAR,
         )
         assert isinstance(zm, ZoneMap)
         assert zm.zone1.period_min > 0
         assert zm.zone1.period_max <= 13.5
         assert zm.zone1.duration_min < zm.zone1.duration_max
         assert zm.zone1.depth_min < zm.zone1.depth_max < 1.0
+
+
+# ---------------------------------------------------------------------------
+# StellarSummary — the stellar values recorded alongside the zones
+# ---------------------------------------------------------------------------
+
+class TestStellarSummary:
+
+    def test_from_parameters_copies_mass_and_radius(self):
+        s = StellarSummary.from_parameters(STELLAR_PARAMS_SOLAR)
+        assert s.mass_msun == pytest.approx(STELLAR_PARAMS_SOLAR.mass.value)
+        assert s.radius_rsun == pytest.approx(STELLAR_PARAMS_SOLAR.radius.value)
+        assert s.mass_err_lo_msun == pytest.approx(STELLAR_PARAMS_SOLAR.mass_err_lo.value)
+        assert s.radius_err_hi_rsun == pytest.approx(STELLAR_PARAMS_SOLAR.radius_err_hi.value)
+
+    def test_from_parameters_keeps_fetch_timestamp(self):
+        s = StellarSummary.from_parameters(STELLAR_PARAMS_SOLAR)
+        assert s.fetch_timestamp == STELLAR_PARAMS_SOLAR.fetch_timestamp
+
+    def test_non_positive_mass_is_hard_error(self):
+        with pytest.raises(ValueError):
+            StellarSummary(
+                mass_msun=0.0, mass_err_lo_msun=0.0, mass_err_hi_msun=0.0,
+                radius_rsun=1.0, radius_err_lo_rsun=0.0, radius_err_hi_rsun=0.0,
+                fetch_timestamp=STELLAR_PARAMS_SOLAR.fetch_timestamp,
+            )
+
+    def test_zone_map_requires_stellar(self):
+        z1, z2, z3 = _make_zones()
+        with pytest.raises(ValueError):
+            ZoneMap(
+                star_id="TIC_25155310", zone1=z1, zone2=z2, zone3=z3,
+                n_samples=1000, seed=42, observation_baseline_days=27.0,
+                min_transits=2, min_transit_depth=200e-6, catalog_source="TIC-8",
+            )
+
+    def test_build_tls_config_passes_stellar_through(self):
+        zm = _default_zone_map()
+        assert zm.stellar == STELLAR_SUMMARY_SOLAR
+
+    def test_stellar_serialises_to_plain_json_numbers(self):
+        import json
+        zm = _default_zone_map()
+        d = json.loads(zm.stellar.model_dump_json())
+        assert isinstance(d["mass_msun"], float)
+        assert isinstance(d["radius_rsun"], float)

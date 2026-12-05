@@ -15,7 +15,7 @@ Usage:
 
 from pathlib import Path
 
-from pce.schemas import ZoneMap
+from pce.schemas import StellarSummary, ZoneMap
 from pce.fetcher import fetch_stellar_params
 from pce.sampler import run_monte_carlo
 from pce.classifier import classify_zones
@@ -86,6 +86,7 @@ def run(
         min_transits=min_transits,
         min_transit_depth=min_transit_depth,
         catalog_source=stellar_params.catalog_source,
+        stellar=StellarSummary.from_parameters(stellar_params),
     )
 
     return zone_map

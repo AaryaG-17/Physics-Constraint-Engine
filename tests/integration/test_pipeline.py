@@ -27,6 +27,7 @@ from tests.fixtures.mock_data import (
     MOCK_TIC8_ROW_SOLAR,
     MOCK_TIC8_ROW_MDWARF,
     STELLAR_PARAMS_SOLAR,
+    STELLAR_SUMMARY_SOLAR,
     CONFIRMED_PLANETS,
     make_stellar_params,
 )
@@ -191,7 +192,7 @@ class TestCheckPlanetInZones:
             n_samples=1000, seed=42,
             observation_baseline_days=27.0,
             min_transits=2, min_transit_depth=100e-6,
-            catalog_source="TIC-8",
+            catalog_source="TIC-8", stellar=STELLAR_SUMMARY_SOLAR,
         )
 
     def test_planet_inside_zone1(self, zone_map):
@@ -259,7 +260,7 @@ class TestValidateAgainstConfirmed:
             n_samples=1000, seed=42,
             observation_baseline_days=27.0,
             min_transits=2, min_transit_depth=200e-6,
-            catalog_source="TIC-8",
+            catalog_source="TIC-8", stellar=STELLAR_SUMMARY_SOLAR,
         )
 
     def test_all_hits_gives_100_percent(self):
@@ -294,7 +295,7 @@ class TestValidateAgainstConfirmed:
             return ZoneMap(
                 star_id=star_id, zone1=z1, zone2=z2, zone3=z3,
                 n_samples=1000, seed=42, observation_baseline_days=27.0,
-                min_transits=2, min_transit_depth=200e-6, catalog_source="TIC-8",
+                min_transits=2, min_transit_depth=200e-6, catalog_source="TIC-8", stellar=STELLAR_SUMMARY_SOLAR,
             )
 
         with patch("validation.validate_confirmed_planets.run", side_effect=mock_run):

@@ -14,7 +14,7 @@ Usage after build:
 """
 
 from datetime import datetime, timezone
-from pce.schemas import ZoneBounds, ZoneMap
+from pce.schemas import StellarSummary, ZoneBounds, ZoneMap
 
 
 def build_tls_config(
@@ -28,6 +28,7 @@ def build_tls_config(
     min_transits: int,
     min_transit_depth: float,
     catalog_source: str,
+    stellar: StellarSummary,
 ) -> ZoneMap:
     """
     Package zone bounds and run metadata into a ZoneMap for TLS.
@@ -43,6 +44,7 @@ def build_tls_config(
         min_transits:              Minimum transits required
         min_transit_depth:         Minimum detectable depth [dimensionless]
         catalog_source:            'TIC-8' or 'Gaia'
+        stellar:                   Mass/radius the bounds were built from
 
     Returns:
         ZoneMap — validated Pydantic model, ready for TLS
@@ -58,5 +60,6 @@ def build_tls_config(
         min_transits=min_transits,
         min_transit_depth=min_transit_depth,
         catalog_source=catalog_source,
+        stellar=stellar,
         generated_at=datetime.now(timezone.utc),
     )

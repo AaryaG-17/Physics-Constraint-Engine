@@ -170,7 +170,10 @@ def main() -> None:
             "SDE": _to_python(results.SDE),
             "snr": _to_python(results.snr),
             "transit_count": _to_python(results.transit_count),
+            "FAP": _to_python(results.FAP),
+            "odd_even_mismatch": _to_python(results.odd_even_mismatch),
         },
+        "periods": _to_python(results.periods),
     }
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
