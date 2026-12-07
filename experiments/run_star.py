@@ -52,7 +52,7 @@ CSV_COLUMNS = [
     "tls_sde", "tls_fap", "tls_snr", "odd_even_sigma",
     "period_zone", "duration_zone", "depth_zone",
     "tls_trial_periods", "zone1_period_fraction",
-    "tls_seconds", "pce_seconds", "total_seconds", "commit", "report",
+    "tls_seconds", "pce_seconds", "total_seconds", "report",
 ]
 
 VERDICT_TEXT = {
@@ -69,15 +69,6 @@ def normalise_star_id(star_id) -> str:
     if not s.isdigit():
         raise ValueError(f"Not a TIC ID: {star_id!r}. Use e.g. TIC_25155310 or 25155310.")
     return f"TIC_{s}"
-
-
-def _git_commit() -> str:
-    try:
-        out = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
-                             capture_output=True, text=True, check=True)
-        return out.stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return ""
 
 
 def default_runner(cmd: list[str]) -> int:
@@ -136,7 +127,7 @@ def build_log_row(run: dict, fetch: dict | None = None, tls: dict | None = None,
         "run_started_utc": run["started_at"], "star_id": run["star_id"],
         "sector": (fetch or {}).get("sector", run.get("requested_sector") or ""),
         "status": run["status"], "total_seconds": _num(run.get("total_seconds")),
-        "commit": run.get("commit", ""), "report": run.get("report", ""),
+        "report": run.get("report", ""),
     }
     if fetch:
         row.update(data_days=_num(fetch.get("baseline_days")), n_points=fetch.get("n_points_flat", ""))
@@ -171,8 +162,7 @@ def run_pipeline(star_id: str, sector: int | None = None, window_days: float = 1
     work = Path(tempfile.mkdtemp(prefix=".work_", dir=out_root))
 
     run = {"star_id": star, "started_at": datetime.now(timezone.utc).isoformat(),
-           "status": "running", "steps": [], "requested_sector": sector,
-           "commit": _git_commit()}
+           "status": "running", "steps": [], "requested_sector": sector}
     parts: dict = {}
     t_start = time.perf_counter()
     current = "setup"
