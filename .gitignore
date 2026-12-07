@@ -7,6 +7,7 @@ __pycache__/
 
 # Virtual environments
 .venv/
+.venv-tls/
 venv/
 env/
 ENV/
@@ -29,11 +30,16 @@ htmlcov/
 # Local astronomical data
 # =========================
 
-# Downloaded / cached catalog data
+# Catalog cache (re-fetched when needed)
 data/cache/
 
-# Downloaded light curves
-data/tess_lc/
+# Per-run working data and reports (downloads are deleted after each run)
+data/star_runs/
+data/real_lightcurves/
+
+# Run log (local record of runs, not part of the code)
+data/runs_log.csv
+
 
 # MAST downloads
 mastDownload/
@@ -70,13 +76,8 @@ desktop.ini
 dist/
 build/
 *.egg
-# Generated PCE and TLS run outputs
-data/pce_runs/
-data/tls_runs/
 
-# Generated run outputs and downloaded data
-.venv-tls/
-data/star_runs/
-data/compare_runs/
-data/real_lightcurves/
+# =========================
+# Patch files used for transfer
+# =========================
 *.patch

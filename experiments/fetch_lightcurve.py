@@ -129,7 +129,8 @@ def build_flat_lightcurve(time, flux, flux_err, tic: str, sector: int):
 # Download + save
 # ---------------------------------------------------------------------------
 
-def fetch(star_id, sector, window_days, break_tolerance_days, out_dir: Path) -> dict:
+def fetch(star_id, sector, window_days, break_tolerance_days, out_dir: Path,
+          download_dir: Path | None = None) -> dict:
     import lightkurve as lk
 
     tic = normalise_tic(star_id)
@@ -140,7 +141,8 @@ def fetch(star_id, sector, window_days, break_tolerance_days, out_dir: Path) -> 
     chosen = choose_sector(sectors, sector)
     row = sectors.index(chosen)
 
-    raw = found[row].download(quality_bitmask="default")
+    kwargs = {"download_dir": str(download_dir)} if download_dir is not None else {}
+    raw = found[row].download(quality_bitmask="default", **kwargs)
     if raw is None:
         raise ValueError(f"Download failed for TIC {tic} sector {chosen}.")
     raw = raw.remove_nans().normalize()
@@ -181,6 +183,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--flatten-window-days", type=float, default=DEFAULT_WINDOW_DAYS)
     p.add_argument("--break-tolerance-days", type=float, default=DEFAULT_BREAK_TOLERANCE_DAYS)
     p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    p.add_argument("--download-dir", type=Path, default=None,
+                   help="Where lightkurve keeps its own copy of the download "
+                        "(default: lightkurve's cache in your home folder)")
     p.add_argument("--result-json", type=Path, default=None,
                    help="Where to write the JSON record (default: next to the flat file)")
     return p.parse_args(argv)
@@ -189,7 +194,7 @@ def parse_args(argv=None) -> argparse.Namespace:
 def main(argv=None) -> int:
     args = parse_args(argv)
     result = fetch(args.star_id, args.sector, args.flatten_window_days,
-                   args.break_tolerance_days, args.out_dir)
+                   args.break_tolerance_days, args.out_dir, args.download_dir)
     path = args.result_json or Path(result["flat_path"]).with_suffix(".json")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, indent=2))

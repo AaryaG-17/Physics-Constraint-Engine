@@ -5,7 +5,8 @@ Monte Carlo propagates uncertainty in the stellar parameters only.
 
 Planetary assumptions used to construct physical bounds are deterministic:
 
-    - PLANET_DENSITY_MAX -> minimum Roche period
+    - PLANET_DENSITY_MAX -> Roche period (floor on period_min, together with the
+      per-star contact period a = R_star + R_planet_min)
     - min_transit_depth  -> minimum detectable planet radius
     - R_PLANET_MAX       -> maximum planet radius
 
@@ -310,6 +311,16 @@ def run_monte_carlo(
         )
     )
 
+    # Per-realization floor on the orbital period: the larger of the Roche
+    # period (a fixed planetary assumption) and the contact period of this
+    # stellar realization (orbit at the stellar surface, a = R_star + R_p).
+    # Using the contact period here, not the Roche constant alone, makes
+    # period_min depend on each star's mass and radius.
+    period_min_samples = np.maximum(
+        period_min_samples,
+        minimum_valid_period_s / 86400.0,
+    )
+
     minimum_surface_period_s = max(
         roche_period_s,
         float(np.max(minimum_valid_period_s)),
@@ -490,8 +501,9 @@ def run_monte_carlo(
 
     if np.any(period_min_samples >= period_max_samples):
         raise ValueError(
-            "Roche minimum period is not below the observation-derived "
-            "maximum period for all stellar realizations."
+            "Minimum period (Roche or stellar-contact, whichever is larger) "
+            "is not below the observation-derived maximum period for all "
+            "stellar realizations."
         )
 
     if np.any(duration_min_samples >= duration_max_samples):

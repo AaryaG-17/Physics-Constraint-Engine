@@ -270,7 +270,12 @@ class TestReproducibility:
         d2 = run_monte_carlo(STELLAR_PARAMS_SOLAR, 27.0, seed=2, n_samples=1000)
 
         # Deterministic physical assumptions must remain identical.
-        assert np.array_equal(d1.period_min_samples, d2.period_min_samples)
+        assert np.array_equal(d1.period_max_samples, d2.period_max_samples)
+        assert np.array_equal(d1.depth_min_samples, d2.depth_min_samples)
+
+        # period_min follows each sampled star (contact period), so it
+        # depends on the seed whenever the contact period exceeds Roche.
+        assert not np.array_equal(d1.period_min_samples, d2.period_min_samples)
 
         # Stellar-uncertainty propagation must still depend on the seed.
         assert not np.array_equal(d1.duration_min_samples, d2.duration_min_samples)
@@ -360,3 +365,77 @@ class TestInvalidInputs:
     def test_zero_n_samples_raises(self):
         with pytest.raises(ValueError, match="n_samples"):
             run_monte_carlo(STELLAR_PARAMS_SOLAR, 27.0, n_samples=0)
+
+
+# ---------------------------------------------------------------------------
+# Period floor: the contact limit (planet cannot orbit inside the star)
+# ---------------------------------------------------------------------------
+
+from astropy.constants import G as _G
+from pce.physics import roche_limit_period
+from utils.constants import PLANET_DENSITY_MAX
+
+
+def _contact_period_days(mass_msun: float, radius_rsun: float) -> float:
+    """Kepler's third law for an orbit at the stellar surface, a = R_star."""
+    a = radius_rsun * u.R_sun
+    m = mass_msun * u.M_sun
+    return float((2 * np.pi * np.sqrt(a**3 / (_G * m))).to(u.day).value)
+
+
+def _tight_star(mass, radius):
+    """A star with negligible uncertainty, so samples sit on the mean values."""
+    return make_stellar_params(mass=mass, radius=radius,
+                               mass_err_lo=1e-4, mass_err_hi=1e-4,
+                               radius_err_lo=1e-4, radius_err_hi=1e-4)
+
+
+class TestPeriodFloor:
+    ROCHE_DAYS = float(roche_limit_period(PLANET_DENSITY_MAX).to(u.day).value)
+
+    def test_never_below_roche(self):
+        d = run_monte_carlo(_tight_star(1.0, 1.0), 27.0, n_samples=500, seed=1)
+        assert np.all(d.period_min_samples >= self.ROCHE_DAYS - 1e-12)
+
+    def test_large_star_floor_is_the_contact_period_not_roche(self):
+        # R = 3 R_sun: contact period (~0.66 d) is far above Roche (~0.14 d)
+        d = run_monte_carlo(_tight_star(1.0, 3.0), 27.0, n_samples=500, seed=1)
+        surface = _contact_period_days(1.0, 3.0)
+        assert surface > 3 * self.ROCHE_DAYS
+        # contact period of the star itself, plus the small planet radius on top
+        assert np.all(d.period_min_samples >= surface * 0.999)
+        assert np.all(d.period_min_samples <= surface * 1.05)
+
+    def test_floor_is_orbit_outside_the_star(self):
+        # Kepler: at period_min the separation must be at least R_star
+        star = _tight_star(1.0, 3.0)
+        d = run_monte_carlo(star, 27.0, n_samples=500, seed=1)
+        p = d.period_min_samples.min() * u.day
+        a = ((_G * 1.0 * u.M_sun * p**2 / (4 * np.pi**2)) ** (1 / 3)).to(u.R_sun).value
+        assert a >= 3.0 * 0.999
+
+    def test_bigger_radius_gives_longer_floor(self):
+        small = run_monte_carlo(_tight_star(1.0, 2.0), 27.0, n_samples=300, seed=1)
+        large = run_monte_carlo(_tight_star(1.0, 4.0), 27.0, n_samples=300, seed=1)
+        assert large.period_min_samples.min() > small.period_min_samples.min()
+
+    def test_heavier_star_gives_shorter_floor(self):
+        light = run_monte_carlo(_tight_star(0.5, 3.0), 27.0, n_samples=300, seed=1)
+        heavy = run_monte_carlo(_tight_star(2.0, 3.0), 27.0, n_samples=300, seed=1)
+        assert heavy.period_min_samples.min() < light.period_min_samples.min()
+
+    def test_compact_star_falls_back_to_roche(self):
+        # R = 0.3 R_sun: contact period (~0.03 d) is below Roche, so Roche binds
+        d = run_monte_carlo(_tight_star(0.3, 0.3), 27.0, n_samples=300, seed=1)
+        assert _contact_period_days(0.3, 0.3) < self.ROCHE_DAYS
+        assert np.allclose(d.period_min_samples, self.ROCHE_DAYS)
+
+    def test_floor_stays_below_the_period_ceiling(self):
+        d = run_monte_carlo(_tight_star(1.0, 3.0), 27.0, n_samples=300, seed=1)
+        assert np.all(d.period_min_samples < d.period_max_samples)
+
+    def test_uncertainty_in_radius_moves_the_floor(self):
+        wide = make_stellar_params(mass=1.0, radius=3.0, radius_err_lo=0.5, radius_err_hi=0.5,
+                                   mass_err_lo=0.05, mass_err_hi=0.05)
+        d = run_monte_carlo(wide, 27.0, n_samples=1000, seed=1)
+        assert d.period_min_samples.max() > d.period_min_samples.min()

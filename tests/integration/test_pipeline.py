@@ -98,7 +98,6 @@ class TestPceRunEndToEnd:
             )
 
         # Deterministic physical bounds remain identical across seeds.
-        assert zm1.zone1.period_min == zm2.zone1.period_min
         assert zm1.zone1.period_max == zm2.zone1.period_max
         assert zm1.zone1.depth_min == zm2.zone1.depth_min
 
