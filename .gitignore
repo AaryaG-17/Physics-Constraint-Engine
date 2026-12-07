@@ -73,3 +73,10 @@ build/
 # Generated PCE and TLS run outputs
 data/pce_runs/
 data/tls_runs/
+
+# Generated run outputs and downloaded data
+.venv-tls/
+data/star_runs/
+data/compare_runs/
+data/real_lightcurves/
+*.patch
