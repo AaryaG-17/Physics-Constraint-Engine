@@ -81,3 +81,5 @@ build/
 # Patch files used for transfer
 # =========================
 *.patch
+# Injection test output (fake-planet light curves)
+data/injections/
