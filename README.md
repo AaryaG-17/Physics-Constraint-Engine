@@ -1,298 +1,172 @@
 # Physics Constraint Engine (PCE)
 
-### Stellar-Physics-Aware Pre-filtering for Exoplanet Transit Detection
+**Where can a planet's transit signal appear in a star's light curve?**
+
+PCE answers that question from physics alone. Give it a star (a TESS Input Catalog ID) and the length of time the star was observed. It uses the star's mass and radius, a handful of physical laws, and Monte Carlo sampling to work out which orbit times, transit lengths and transit depths a planet around that star could produce, if any planet exists there.
+
+PCE never looks at the star's light curve, and it cannot tell you that a planet exists. It says what is *physically possible* for this star. Whether a real signal falls inside those limits is a separate check, and this repository includes the tools to do that check on real TESS data.
 
 ---
 
-## Overview
+## Contents
 
-The **Physics Constraint Engine (PCE)** is an astrophysics software system designed to reduce the computational search space of **Transit Least Squares (TLS)** by applying physical constraints derived from the properties of the host star.
-
-Transit detection algorithms search for periodic dips in a star's brightness caused by a planet passing in front of the star. TLS evaluates many possible transit configurations, including orbital period, transit duration, and transit depth.
-
-PCE asks a different question first:
-
-> **Which of those configurations are physically plausible for this particular star?**
-
-PCE uses stellar parameters such as mass, radius, effective temperature, luminosity, and their uncertainties to construct a physics-based map of the plausible search space.
-
-The current implementation generates:
-
-* **Zone 1 — Core:** Physically plausible region.
-* **Zone 2 — Buffer:** Uncertainty-aware region surrounding the core.
-* **Zone 3 — Excluded:** Region ruled out by the implemented physical constraints.
-
-The current project demonstrates the PCE calculation, Monte Carlo uncertainty propagation, zone classification, and validation against known transiting planets. It also includes a separate TLS experiment using real TESS data.
-
-**Important:** PCE and TLS are currently executed independently. Direct PCE → TLS constrained execution and measured computational reduction are future integration work.
+1. [What PCE does](#what-pce-does)
+2. [How it works](#how-it-works)
+3. [What it can be used for](#what-it-can-be-used-for)
+4. [What is in this repository](#what-is-in-this-repository)
+5. [Setup](#setup)
+6. [Documentation](#documentation)
+7. [Current status and limits](#current-status-and-limits)
 
 ---
 
-# 1. Problem Statement
+## What PCE does
 
-Transit Least Squares searches for planetary transits by testing many possible configurations of:
+A planet that passes in front of its star makes a small, repeating dip in the star's brightness. Each dip is described by three numbers:
 
-* **Orbital period** — the time required for a planet to complete one orbit.
-* **Transit duration** — how long the planet takes to cross the stellar disk.
-* **Transit depth** — the fraction of stellar light blocked by the planet.
+| Measure | Plain meaning |
+|---|---|
+| **Period** | how many days between one dip and the next (the planet's orbit time) |
+| **Duration** | how many hours each dip lasts |
+| **Depth** | how much the star dims during a dip (a fraction, so 0.01 means 1%) |
 
-A large portion of this parameter space may be physically impossible for a particular star.
+For a given star, physics limits all three. A planet cannot orbit inside the star. A planet cannot be bigger than a certain size. A dip cannot last longer than the orbit allows. PCE turns these limits into **zones**:
 
-For example:
+| Zone | Meaning |
+|---|---|
+| **Zone 1 (core)** | the limits that hold across about 90% of the Monte Carlo draws of the star's values |
+| **Zone 2 (buffer)** | the wider limits that hold across about 50% of the draws |
+| **Outside Zone 2 (excluded)** | not physically plausible for this star under PCE's assumptions |
 
-* A planet cannot orbit arbitrarily close to its host star because tidal forces can disrupt it.
-* Stellar mass and radius constrain orbital geometry.
-* Orbital period constrains orbital distance through Kepler's third law.
-* Orbital geometry constrains possible transit durations.
-* Planet-to-star radius ratio constrains transit depth.
-
-A conventional TLS search does not use all of these stellar-specific physical constraints to eliminate impossible regions before searching.
-
-PCE is intended to provide that physics-based pre-filter.
+A dip whose period, duration and depth all sit inside the zones is *consistent* with physics for that star. A dip that falls outside is suspicious: either it is not a planet, or the star's catalog values are wrong.
 
 ---
 
-# 2. Project Objective
-
-The primary objective of PCE is:
-
-> **To use stellar physics and uncertainty propagation to identify physically plausible regions of the transit-search parameter space before computationally expensive transit searches are performed.**
-
-The intended pipeline is:
-
-```text
-Stellar Parameters
-        ↓
-Physics Constraint Engine
-        ↓
-Allowed Parameter Space
-        ↓
-Constrained TLS Search
-        ↓
-Planet Detection
-```
-
-The current implementation has reached the PCE generation and validation stage:
-
-```text
-Stellar Parameters
-        ↓
-PCE
-        ↓
-ZoneMap
-        ↓
-Independent TLS Experiment
-        ↓
-Cross-check of TLS Detection against PCE
-```
-
----
-
-# 3. How PCE Works
-
-PCE takes stellar parameters and propagates their uncertainties through physical models.
-
-The major stages are:
+## How it works
 
 ```text
 TIC ID
-  ↓
-Fetch stellar parameters
-  ↓
-TIC / Gaia data normalization
-  ↓
-Monte Carlo uncertainty propagation
-  ↓
-Physical constraint calculations
-  ↓
-Zone classification
-  ↓
-Period-duration envelope
-  ↓
-ZoneMap
+  │
+  ├─ Fetch the star's mass and radius (TIC-8; Gaia DR3 as a fallback; cached on disk)
+  │
+  ├─ Monte Carlo: draw 10,000 mass and radius pairs inside their uncertainties (seed 42)
+  │
+  ├─ For each draw, apply the physical laws below
+  │
+  ├─ Combine the draws into Zone 1 and Zone 2
+  │
+  └─ Output: a ZoneMap (period, duration and depth limits, plus a period-dependent duration envelope)
 ```
+
+The physical laws used (the sources for each are recorded in `src/pce/physics.py` and `src/utils/constants.py`):
+
+- **Minimum period:** the larger of two limits. The *contact limit* is an orbit that just touches the star's surface. The *Roche limit* is how close a planet of a given density can orbit before tides tear it apart.
+- **Kepler's third law:** links an orbit time to the orbit's size, using the star's mass.
+- **Transit duration:** a dip is longest when the planet crosses the middle of the star and shortest when it only grazes the edge. This gives a duration range that depends on the period.
+- **Transit depth:** the depth is about the square of the planet-to-star radius ratio. The planet's radius is bounded between a detection floor and a maximum size.
+- **Maximum period:** a planet must dip at least a minimum number of times (default 2) inside the observed time, so the longest period is the observing time divided by that number.
+
+Only the star's values are randomized. The planet assumptions (density limits, maximum radius, depth floor of 200 ppm) are fixed on purpose, so the boundaries come from stated assumptions and not from random draws.
+
+### Checking PCE against real data
+
+The `experiments/` tools run PCE and the Transit Least Squares search (**TLS**, an existing, widely used planet-search tool) independently on the same star, then check whether the strongest signal TLS finds sits inside PCE's zones. Each run ends with one of four verdicts:
+
+| Verdict | Meaning |
+|---|---|
+| **core** | TLS found a significant signal and all three measures are inside Zone 1 |
+| **pass** | all three are inside Zone 1 or Zone 2, at least one only in Zone 2 |
+| **fail** | at least one measure is outside Zone 2 |
+| **inconclusive** | TLS found no significant signal, so PCE cannot be checked on this star |
+
+A signal counts as significant when its SDE (a score for how far it stands above noise) is at least 9.0 and its false-alarm probability is at most 0.01. A large mismatch between odd and even dips (more than 3 sigma) is listed in the report's diagnostics as a possible eclipsing binary, but it does not change the verdict. These three cut-offs are defaults. None of them has a published source checked yet.
 
 ---
 
-# 4. Physics Used
+## What it can be used for
 
-## 4.1 Roche Limit → Minimum Orbital Period
+These are the intended uses. They depend on the tests described below passing, and they have not been shown to hold yet.
 
-The Roche limit provides a physical constraint on how close a planet can orbit its host star before tidal forces become disruptive.
+- **Vetting candidate signals:** checking whether a dip is consistent with the physics of the star it was found around.
+- **Observation planning:** seeing which orbit times can be detected at all, given the star and the observing time.
+- **Catching bad stellar data:** a star whose real signals fall outside its zones may have wrong catalog values.
 
-PCE uses the Roche-related constraint to establish a lower bound on physically plausible orbital periods.
+---
 
-Conceptually:
+## What is in this repository
 
 ```text
-Roche limit
-     ↓
-Minimum orbital distance
-     ↓
-Minimum orbital period
+src/pce/            the PCE code: fetcher, Monte Carlo sampler, physics, zone classifier, schemas
+src/utils/          constants, caching, input validation
+experiments/        run_star.py (whole test on one star), plus the single-step runners:
+                    fetch_lightcurve, run_pce_standalone, run_tls_standalone,
+                    compare_pce_tls, make_report, inject_transits, score_injections
+validation/         check PCE against known confirmed planets
+tests/              unit and integration tests
+docs/               USAGE.md and INJECTION_TEST.md
+data/               created when you run things; not in git
 ```
 
-Periods below this boundary can be classified into the excluded region.
-
 ---
 
-## 4.2 Kepler's Third Law
+## Setup
 
-Kepler's third law connects orbital period with orbital distance and stellar mass.
+The project uses two Python environments, because the planet-search side and the PCE side need different packages.
 
-Conceptually:
+| Environment | Python | Used for | Requirements file |
+|---|---|---|---|
+| `.venv` | 3.14 | PCE, comparison, reports, scoring, tests | `requirements-pce.txt` |
+| `.venv-tls` | 3.11 | downloading light curves, TLS, transit injection | `requirements-tls.txt` |
 
-```text
-Stellar mass + orbital period
-             ↓
-       Semi-major axis
+Python 3.11 is required for `.venv-tls` because the transit model (`batman-package`) needs `distutils`, which Python 3.12 and later removed.
+
+Build each environment with one command, from the repository root.
+
+`.venv` (needs Python 3.14 installed on your system):
+
+```bash
+python3.14 -m venv .venv && .venv/bin/python -m pip install -r requirements-pce.txt
 ```
 
-This provides the orbital geometry required for subsequent transit-duration calculations.
+`.venv-tls` uses [uv](https://docs.astral.sh/uv/), which installs Python 3.11 for you, so it does not depend on which Python your system has:
 
----
-
-## 4.3 Transit Geometry → Duration Constraints
-
-Transit duration depends on:
-
-* Stellar radius
-* Planetary orbital distance
-* Orbital velocity
-* Transit geometry
-* Impact parameter
-
-PCE calculates physically plausible duration limits and produces a **period-duration envelope**.
-
-This means the duration constraint is not simply one global duration range.
-
-Instead, PCE can represent:
-
-```text
-Period  →  Allowed minimum duration
-        →  Allowed maximum duration
+```bash
+uv python install 3.11 && uv venv --python 3.11 .venv-tls && uv pip install --python .venv-tls/bin/python -r requirements-tls.txt
 ```
 
-The current ZoneMap contains a 128-point period-duration envelope.
+If your system has no Python 3.14, build `.venv` with uv in the same way:
 
----
-
-## 4.4 Transit Depth → Planet Radius Relationship
-
-Transit depth is related to the planet-to-star radius ratio:
-
-```text
-                 2
-Depth ≈ (Rp / R★)
+```bash
+uv python install 3.14 && uv venv --python 3.14 .venv && uv pip install --python .venv/bin/python -r requirements-pce.txt
 ```
 
-where:
+Each requirements file lists only what that environment needs, with exact versions. An environment made by uv has no `pip` inside it. To add a package to one, use `uv pip install --python <that environment's python> <package>`. On Windows, use `.venv\Scripts\python` in place of `.venv/bin/python`.
 
-* `Rp` = planet radius
-* `R★` = stellar radius
+Check the install:
 
-This allows PCE to establish physically plausible depth limits for the target star.
-
----
-
-# 5. Uncertainty Propagation
-
-Stellar catalog values are measurements and therefore have uncertainties.
-
-PCE does not rely only on a single deterministic set of stellar parameters.
-
-Instead, it performs **Monte Carlo uncertainty propagation**.
-
-For each simulation, stellar parameters are sampled from their uncertainty distributions.
-
-The current standard demonstration configuration uses:
-
-```text
-Monte Carlo samples : 10,000
-Random seed          : 42
+```bash
+.venv/bin/python -m pytest -q        # 450 passed, 19 skipped
+.venv-tls/bin/python -m pytest -q    # 469 passed
 ```
 
-The sampler supports asymmetric uncertainties using separate lower and upper uncertainties.
+The 19 tests skipped in `.venv` need the packages in `.venv-tls`.
 
-This is particularly important for Gaia measurements where uncertainty information is represented through asymmetric percentile bounds.
-
-The resulting distributions are then used to determine robust zone boundaries.
+Anything that downloads data (stellar values from TIC-8, TESS light curves from MAST) needs internet access.
 
 ---
 
-# 6. Stellar Data Sources
+## Documentation
 
-PCE is designed around publicly available astronomical datasets.
-
-## TIC-8
-
-The **TESS Input Catalog (TIC)** provides stellar properties associated with TESS targets.
-
-Relevant parameters include:
-
-* TIC ID
-* Effective temperature
-* Stellar radius
-* Stellar mass
-* Luminosity
-* Associated uncertainties
+- **[docs/USAGE.md](docs/USAGE.md):** copy-and-paste commands for every task: run PCE and TLS on a star and compare, run many stars, run each step alone, read the run log, and run the tests.
+- **[docs/INJECTION_TEST.md](docs/INJECTION_TEST.md):** the test that shows whether PCE can fail. Fake planets are added to a quiet star's light curve, and PCE's zones are checked against them.
 
 ---
 
-## Gaia DR3
+## Current status and limits
 
-PCE can use **Gaia DR3 astrophysical parameters** for stellar parameter acquisition and augmentation.
-
-The implementation uses Gaia parameters such as:
-
-* `source_id`
-* `teff_gspphot`
-* `radius_flame`
-* `mass_flame`
-* `lum_flame`
-* Associated lower and upper uncertainty bounds
-
-The current implementation can use Gaia data as the resulting catalog source when appropriate.
-
----
-
-## NASA Exoplanet Archive
-
-The NASA Exoplanet Archive provides known planetary parameters used for validation.
-
-Relevant quantities include:
-
-* Planet name
-* TIC ID
-* Orbital period
-* Transit duration
-* Transit depth
-* Planet radius
-* Transit confirmation information
-
----
-
-## TESS Light Curves
-
-Real TESS light curves are used by the TLS experiment.
-
-They provide the time-series flux data required by TLS.
-
----
-
-## Kepler Light Curves
-
-Kepler light curves are part of the broader project data strategy and can provide longer observational baselines for transit studies.
-
----
-
-# 7. System Architecture
-
-### Current implemented architecture
-
-```text
-                 ┌──────────────────────┐
-                 │   Stellar Catalogs   │
-                 │    TIC / Gaia DR3    │
-                 └──────────┬───────────┘
-```
+- PCE and TLS run independently and are compared afterwards. PCE does not change TLS's search. In the runs so far, PCE's period zone covers nearly all of the periods TLS already searches, so PCE does not make TLS faster.
+- The injection test is built and tested. Its results on real stars have not been collected yet, so there is no measured result for how well PCE keeps real planets and rejects impossible signals.
+- The check against confirmed planets (`validation/`) uses a small list in `tests/fixtures/mock_data.py`. One entry in that list has the wrong planet name and is due to be corrected, so its success rate should not be relied on yet.
+- Planet orbits are assumed circular. Results use one TESS sector at a time.
+- Every cut-off without a published source is a default and is labelled as such in the reports.
+- A TLS result with no usable false-alarm value is treated as "no significant signal".

@@ -83,3 +83,8 @@ build/
 *.patch
 # Injection test output (fake-planet light curves)
 data/injections/
+
+# Output of the standalone runners (reports are kept under data/star_runs/)
+data/pce_runs/
+data/tls_runs/
+data/compare_runs/
