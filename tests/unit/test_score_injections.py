@@ -221,6 +221,128 @@ class TestSummarize:
         assert s["unphysical"]["pce_inside_tls_values"] == 1
 
 
+REACH_SETTINGS = {
+    "star_id": STAR, "sector": 38, "n_long_planets": 25,
+    "tls_reach": {
+        "tls_period_min_days": 0.6, "tls_period_max_days": 13.0,
+        "star_values_given_to_tls": {"mass_msun": [0.9, 1.0, 1.1], "radius_rsun": [0.95, 1.0, 1.05],
+                                     "note": "low, middle, high"},
+        "long_planet_period_range_days": [3.4, 13.0],
+        "duration_limits": [
+            {"period_days": 1.0, "tls_floor_hours": 1.8, "tls_ceiling_hours": 2.1, "pce_widest_hours": 2.0},
+            {"period_days": 10.0, "tls_floor_hours": 3.8, "tls_ceiling_hours": 6.6, "pce_widest_hours": 4.6}],
+    },
+}
+
+
+def _flagged(row, flag):
+    return dict(row, duration_inside_tls_range=flag)
+
+
+class TestTlsValuesAndRange:
+    def test_range_flag_is_copied_to_the_score(self):
+        s = si.score_planet(_flagged(good_physical(1), "no"), tls_for(3.0), make_pce())
+        assert s["duration_in_tls_range"] == "no"
+
+    def test_old_manifest_without_the_flag_still_scores(self):
+        s = si.score_planet(good_physical(1), tls_for(3.0), make_pce())
+        assert s["duration_in_tls_range"] == ""
+
+    def test_unphysical_rule_can_pass_on_true_values_and_fail_on_tls_values(self):
+        # The injected dip is far too deep, but TLS measures a normal depth, so PCE would keep it.
+        rows = [si.score_planet(bad_deep(i), tls_for(3.0, depth=0.004), make_pce()) for i in (1, 2)]
+        s = si.summarize(rows, n_total=2)
+        assert s["rule_unphysical"] == "PASS" and s["unphysical_rejected_fraction"] == 1.0
+        assert s["rule_unphysical_tls_values"] == "FAIL"
+        assert s["unphysical_rejected_fraction_tls_values"] == 0.0
+
+    def test_physical_rule_can_fail_on_tls_values(self):
+        # TLS overestimates the dip length, so PCE would reject a planet that is physical.
+        rows = [si.score_planet(good_physical(i), tls_for(3.0, dur_h=9.0), make_pce()) for i in (1, 2)]
+        s = si.summarize(rows, n_total=2)
+        assert s["rule_physical"] == "PASS" and s["rule_physical_tls_values"] == "FAIL"
+        assert s["physical_kept_fraction_tls_values"] == 0.0
+
+    def test_both_views_pass_when_tls_measures_the_true_values(self):
+        pce = make_pce()
+        rows = ([si.score_planet(good_physical(i), tls_for(3.0), pce) for i in range(1, 6)]
+                + [si.score_planet(bad_deep(i), tls_for(3.0, depth=0.2), pce) for i in range(6, 9)])
+        s = si.summarize(rows, n_total=8)
+        assert s["rule_physical"] == s["rule_physical_tls_values"] == "PASS"
+        assert s["rule_unphysical"] == s["rule_unphysical_tls_values"] == "PASS"
+        assert s["unphysical_rejected_fraction_tls_values"] == 1.0
+
+    def test_tls_values_rules_follow_the_same_partial_and_untestable_labels(self):
+        partial = si.summarize(_scores(5, 5, 5, 5), n_total=100)
+        assert partial["rule_physical_tls_values"].startswith("PARTIAL")
+        none = si.summarize(_scores(0, 0, 0, 0, n_phys_unfound=5, n_un_unfound=5), n_total=10)
+        assert none["rule_unphysical_tls_values"].startswith("NOT TESTABLE")
+        assert none["physical_kept_fraction_tls_values"] is None
+
+    def test_range_counts_split_planets_and_finds(self):
+        pce = make_pce()
+        rows = [si.score_planet(_flagged(good_physical(1), "yes"), tls_for(3.0), pce),
+                si.score_planet(_flagged(good_physical(2), "no"), tls_for(3.0), pce),
+                si.score_planet(_flagged(good_physical(3), "no"), tls_for(7.7), pce),
+                si.score_planet(_flagged(bad_long(4), "yes"), tls_for(3.0), pce)]
+        tr = si.summarize(rows, n_total=4)["tls_range"]
+        assert tr["physical"]["yes"] == {"planets": 1, "found": 1}
+        assert tr["physical"]["no"] == {"planets": 2, "found": 1}
+        assert tr["unphysical"]["yes"] == {"planets": 1, "found": 1}
+        assert tr["unphysical"]["no"] == {"planets": 0, "found": 0}
+
+    def test_planets_without_the_flag_are_in_neither_count(self):
+        tr = si.summarize(_scores(3, 3, 3, 3), n_total=6)["tls_range"]
+        assert all(tr[g][f]["planets"] == 0 for g in tr for f in tr[g])
+
+
+class TestReportShowsTlsLimits:
+    def _report(self, settings, rows=None):
+        rows = rows or [si.score_planet(_flagged(good_physical(1), "yes"), tls_for(3.0), make_pce()),
+                        si.score_planet(_flagged(bad_deep(2), "no"), tls_for(3.0, depth=0.2), make_pce())]
+        summ = si.summarize(rows, n_total=len(rows))
+        return si.render_markdown(STAR, 38, summ, rows, settings=settings, pce=make_pce())
+
+    def test_headline_shows_both_views(self):
+        md = self._report(REACH_SETTINGS)
+        glance = md.split("## What was counted")[0]
+        assert glance.count("**PASS**") + glance.count("**FAIL**") == 4
+        assert "on the injected (true) values" in glance
+        assert "on the values TLS measured" in glance
+
+    def test_limits_section_has_table_counts_and_long_range(self):
+        md = self._report(REACH_SETTINGS)
+        assert "## TLS's own limits on this star" in md
+        assert "from 0.6 to 13 days" in md
+        assert "TLS floor (h)" in md and "PCE widest zone (h)" in md
+        assert "| 10 | 3.8 | 6.6 | 4.6 |" in md
+        assert "25 planets with periods 3.4 to 13 days" in md
+        assert "Inside TLS range" in md and "Outside TLS range" in md
+        assert "| Physical | 1 / 1 | 0 / 0 |" in md
+        assert "| Unphysical | 0 / 0 | 1 / 1 |" in md
+
+    def test_no_long_window_is_explained(self):
+        settings = json.loads(json.dumps(REACH_SETTINGS))
+        settings["tls_reach"]["long_planet_period_range_days"] = None
+        settings["n_long_planets"] = 0
+        md = self._report(settings)
+        assert "none, because on no period" in md
+
+    def test_no_limits_section_for_an_old_run(self):
+        md = self._report({"star_id": STAR, "sector": 38})
+        assert "TLS's own limits" not in md
+
+    def test_manifest_limit_columns_are_in_the_how_built_table(self):
+        rows = [si.score_planet(good_physical(1), tls_for(3.0), make_pce())]
+        summ = si.summarize(rows, n_total=1)
+        manifest = [dict(planet_id="1", pce_duration_max_hours="2.4", tls_duration_floor_hours="1.9",
+                         tls_duration_ceiling_hours="2.6")]
+        md = si.render_markdown(STAR, 38, summ, rows, settings=REACH_SETTINGS, pce=make_pce(),
+                                manifest=manifest)
+        assert "tls_duration_ceiling_hours" in md and "| 1 | " in md.split("## How each fake planet was built")[1]
+        assert "2.6" in md.split("## How each fake planet was built")[1]
+
+
 class TestMarkdown:
     def test_names_failures_and_assumptions(self):
         scores = _scores(20, 18, 5, 4)
@@ -254,17 +376,24 @@ class TestParseOnly:
             si.parse_only("1,two")
 
 
-def make_folder(tmp_path, rows, star=STAR, pce=None):
+BUILD_COLUMNS = ["t0_btjd", "radius_ratio", "a_over_rs", "impact_parameter", "inclination_deg",
+                 "n_transits_in_data", "max_physical_duration_hours", "duration_ratio"]
+
+
+def make_folder(tmp_path, rows, star=STAR, pce=None, settings=None):
     folder = tmp_path / "TIC_4328_sector38"
     folder.mkdir()
     cols = ["planet_id", "group", "kind", "period_days", "duration_hours",
-            "depth_injected", "file"]
+            "depth_injected", "file"] + BUILD_COLUMNS
+    for r in rows:
+        (folder / r["file"]).write_bytes(b"fake fits")
     with open(folder / "manifest.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
         w.writerows(rows)
     (folder / "pce_zones.json").write_text(json.dumps(pce or make_pce(star)))
-    (folder / "settings.json").write_text(json.dumps({"star_id": star, "sector": 38}))
+    (folder / "settings.json").write_text(
+        json.dumps(settings or {"star_id": star, "sector": 38}))
     return folder
 
 
@@ -298,10 +427,8 @@ class TestRun:
         summ = si.run(folder, runner=stub_runner(rows), py_tls=Path("py"))
         assert summ["complete"] and summ["rule_physical"] == "PASS"
         assert summ["rule_unphysical"] == "PASS"
-        for name in ("scores.csv", "summary.json", "summary.md"):
-            assert (folder / name).exists()
-        got = list(csv.DictReader(open(folder / "scores.csv")))
-        assert list(got[0].keys()) == si.SCORE_COLUMNS and len(got) == 6
+        assert summ["cleaned_up"]
+        assert [p.name for p in folder.iterdir()] == ["summary.md"]
 
     def test_calls_the_existing_tls_runner_per_planet(self, tmp_path):
         rows = self.rows()
@@ -315,9 +442,9 @@ class TestRun:
     def test_second_run_reuses_saved_tls_results(self, tmp_path):
         rows = self.rows()
         folder = make_folder(tmp_path, rows)
-        si.run(folder, runner=stub_runner(rows), py_tls=Path("py"))
+        si.run(folder, runner=stub_runner(rows), py_tls=Path("py"), keep_files=True)
         calls = []
-        si.run(folder, runner=stub_runner(rows, calls=calls), py_tls=Path("py"))
+        si.run(folder, runner=stub_runner(rows, calls=calls), py_tls=Path("py"), keep_files=True)
         assert calls == []
 
     def test_only_gives_partial_result(self, tmp_path):
@@ -378,10 +505,135 @@ class TestRun:
             si.run(folder, only={1}, runner=stub_runner(rows), py_tls=Path("py"))
 
 
+FULL_SETTINGS = {
+    "star_id": STAR, "sector": 38, "source_lightcurve": "data/real_lightcurves/TIC_4328_flat.fits",
+    "source_sha256": "abc123", "n_points": 17000, "baseline_days": 26.4, "seed": 42,
+    "n_physical": 4, "n_unphysical": 2, "p_min_days": 0.5, "p_max_days": 13.2,
+    "stellar_mass_msun": 0.97, "stellar_radius_rsun": 1.1, "batman_version": "2.5.2",
+    "assumptions": {"limb_darkening_u": [0.4, 0.25], "long_duration_factor": 2.5},
+}
+
+
+class TestCleanup:
+    def rows(self):
+        return ([dict(good_physical(i, 2.0 + i), t0_btjd=2000.5 + i, a_over_rs=7.7)
+                 for i in range(1, 5)] + [bad_deep(5), bad_long(6)])
+
+    def test_complete_run_keeps_only_the_report(self, tmp_path):
+        rows = self.rows()
+        folder = make_folder(tmp_path, rows, settings=FULL_SETTINGS)
+        assert len(list(folder.glob("inj_*.fits"))) == 6
+        summ = si.run(folder, runner=stub_runner(rows), py_tls=Path("py"))
+        assert summ["cleaned_up"] and summ["light_curves_deleted"] == 6
+        assert [p.name for p in folder.iterdir()] == ["summary.md"]
+
+    def test_report_holds_everything_that_was_deleted(self, tmp_path):
+        rows = self.rows()
+        folder = make_folder(tmp_path, rows, settings=FULL_SETTINGS)
+        si.run(folder, runner=stub_runner(rows), py_tls=Path("py"))
+        md = (folder / "summary.md").read_text()
+        assert "## Star and run details" in md and "abc123" in md and "17000" in md
+        assert "TIC_4328_flat.fits" in md and "data/real_lightcurves" not in md
+        assert "limb_darkening_u" in md                       # assumptions
+        assert "## PCE zones used" in md and "Zone 1" in md and "Zone 2" in md
+        assert "## TLS time" in md and "6 planets" in md
+        assert "## All planets" in md and "## How each fake planet was built" in md
+        for col in si.SCORE_COLUMNS:                          # every scores.csv column
+            assert col in md
+        table = [l for l in md.splitlines() if l.startswith("| ") and "inj" not in l]
+        assert sum(l.startswith(f"| {i} | ") for i in range(1, 7) for l in table) >= 12  # 2 tables x 6
+        assert "2002.5" in md and "7.7" in md                 # manifest values survive
+        assert "were deleted" in md and "--keep-files" in md
+
+    def test_keep_files_keeps_everything(self, tmp_path):
+        rows = self.rows()
+        folder = make_folder(tmp_path, rows, settings=FULL_SETTINGS)
+        summ = si.run(folder, runner=stub_runner(rows), py_tls=Path("py"), keep_files=True)
+        assert not summ["cleaned_up"]
+        names = {p.name for p in folder.iterdir()}
+        assert {"summary.md", "scores.csv", "summary.json", "manifest.csv", "settings.json",
+                "pce_zones.json", "tls", "inj_0001.fits"} <= names
+        assert "were deleted" not in (folder / "summary.md").read_text()
+        got = list(csv.DictReader(open(folder / "scores.csv")))
+        assert list(got[0].keys()) == si.SCORE_COLUMNS and len(got) == 6
+
+    def test_partial_run_deletes_nothing(self, tmp_path):
+        rows = self.rows()
+        folder = make_folder(tmp_path, rows)
+        before = {p.name for p in folder.iterdir()}
+        summ = si.run(folder, only={1, 5}, runner=stub_runner(rows), py_tls=Path("py"))
+        assert not summ["cleaned_up"] and not summ["complete"]
+        assert before <= {p.name for p in folder.iterdir()}
+        assert "were deleted" not in (folder / "summary.md").read_text()
+
+    def test_failed_tls_deletes_nothing(self, tmp_path):
+        rows = self.rows()
+        folder = make_folder(tmp_path, rows)
+        with pytest.raises(RuntimeError):
+            si.run(folder, runner=stub_runner(rows, fail_on=3), py_tls=Path("py"))
+        assert len(list(folder.glob("inj_*.fits"))) == 6 and (folder / "manifest.csv").exists()
+
+    def test_finishing_a_partial_run_then_cleans_up(self, tmp_path):
+        rows = self.rows()
+        folder = make_folder(tmp_path, rows)
+        si.run(folder, only={1, 2}, runner=stub_runner(rows), py_tls=Path("py"))
+        calls = []
+        summ = si.run(folder, runner=stub_runner(rows, calls=calls), py_tls=Path("py"))
+        assert len(calls) == 4 and summ["complete"] and summ["cleaned_up"]
+        assert [p.name for p in folder.iterdir()] == ["summary.md"]
+
+    def test_unrelated_files_are_left_alone(self, tmp_path):
+        rows = self.rows()
+        folder = make_folder(tmp_path, rows)
+        (folder / "my_notes.txt").write_text("keep me")
+        si.run(folder, runner=stub_runner(rows), py_tls=Path("py"))
+        assert sorted(p.name for p in folder.iterdir()) == ["my_notes.txt", "summary.md"]
+
+    def test_a_file_that_cannot_be_deleted_is_reported(self, tmp_path, monkeypatch, capsys):
+        rows = self.rows()
+        folder = make_folder(tmp_path, rows)
+        real = Path.unlink
+
+        def fussy(self, *a, **k):
+            if self.name == "manifest.csv":
+                raise PermissionError("locked")
+            return real(self, *a, **k)
+
+        monkeypatch.setattr(Path, "unlink", fussy)
+        si.run(folder, runner=stub_runner(rows), py_tls=Path("py"))
+        assert "Could not delete: manifest.csv" in (folder / "summary.md").read_text()
+        assert "could not delete" in capsys.readouterr().err
+
+    def test_report_is_written_before_anything_is_deleted(self, tmp_path, monkeypatch):
+        rows = self.rows()
+        folder = make_folder(tmp_path, rows)
+        seen = {}
+
+        def spy(f):
+            seen["report_first"] = (Path(f) / "summary.md").stat().st_size > 0
+            return 0, []
+
+        monkeypatch.setattr(si, "clean_up", spy)
+        si.run(folder, runner=stub_runner(rows), py_tls=Path("py"))
+        assert seen["report_first"]
+
+
 class TestMain:
     def test_error_gives_exit_code_1(self, tmp_path, capsys):
         assert si.main([str(tmp_path)]) == 1
         assert "ERROR" in capsys.readouterr().err
+
+    def test_keep_files_flag_is_passed_on(self, tmp_path, monkeypatch):
+        got = {}
+
+        def fake_run(folder, only, py_tls, keep_files=False):
+            got["keep"] = keep_files
+            raise ValueError("stop here")
+
+        monkeypatch.setattr(si, "run", fake_run)
+        assert si.main([str(tmp_path), "--keep-files"]) == 1 and got["keep"] is True
+        si.main([str(tmp_path)])
+        assert got["keep"] is False
 
     def test_bad_only_gives_exit_code_1(self, tmp_path, capsys):
         assert si.main([str(tmp_path), "--only", "x"]) == 1

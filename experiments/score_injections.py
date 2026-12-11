@@ -27,7 +27,14 @@ Planets TLS did not find are reported separately and count for or against
 nothing. If only some planets were run (--only), the result is shown as
 PARTIAL and no pass or fail is declared.
 
-Writes into the injection folder: scores.csv, summary.json, summary.md.
+Output: ONE report per star, summary.md, inside the injection folder. It holds the
+results, the star and run settings, PCE's zones, and one row per fake planet (what was
+injected, what TLS found, where PCE's zones put it). Nothing else is needed afterwards.
+
+When all planets have been scored, everything except summary.md is deleted: the injected
+light curves (inj_*.fits), the per-planet TLS outputs (tls/), manifest.csv, scores.csv,
+summary.json, settings.json and pce_zones.json. Use --keep-files to keep them. A PARTIAL
+run (--only) deletes nothing, so you can carry on later.
 Runs in .venv (numpy only); TLS itself runs in .venv-tls through a subprocess.
 """
 
@@ -36,6 +43,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -55,9 +63,15 @@ PERIOD_TOLERANCE = 0.01        # TLS "found" it if its period is within 1%
 PHYSICAL_KEPT_MIN = 0.95       # share of found physical planets PCE must keep
 UNPHYSICAL_MISS_MIN = 1.0      # share of found unphysical planets PCE must reject
 
+# What is deleted once a star is fully scored (all of it is in summary.md).
+INJECTED_GLOB = "inj_*.fits"
+CLEANUP_DIRS = ("tls",)
+CLEANUP_FILES = ("manifest.csv", "scores.csv", "summary.json", "settings.json", "pce_zones.json")
+REPORT_NAME = "summary.md"
+
 SCORE_COLUMNS = [
     "planet_id", "group", "kind", "period_injected", "duration_hours_injected",
-    "depth_injected", "tls_period", "tls_duration_hours", "tls_depth", "tls_sde",
+    "duration_in_tls_range", "depth_injected", "tls_period", "tls_duration_hours", "tls_depth", "tls_sde",
     "tls_snr", "period_ratio", "match", "pce_zone_injected", "pce_missed_injected",
     "pce_zone_tls_values", "pce_missed_tls_values", "tls_seconds",
 ]
@@ -116,6 +130,7 @@ def score_planet(row: dict, tls: dict, pce: dict, tol: float = PERIOD_TOLERANCE)
     return {
         "planet_id": int(row["planet_id"]), "group": row["group"], "kind": row["kind"],
         "period_injected": p_inj, "duration_hours_injected": dur_inj,
+        "duration_in_tls_range": row.get("duration_inside_tls_range", ""),
         "depth_injected": depth_inj, "tls_period": p_tls, "tls_duration_hours": dur_tls,
         "tls_depth": depth_tls, "tls_sde": float(bf["SDE"]), "tls_snr": bf.get("snr"),
         "period_ratio": (p_tls / p_inj) if np.isfinite(p_tls) else float("nan"),
@@ -159,6 +174,19 @@ def summarize(scores: list[dict], n_total: int,
     un_frac = un["pce_miss_injected"] / un["found_by_tls"] if un["found_by_tls"] else None
     out["physical_kept_fraction"] = ph_frac
     out["unphysical_rejected_fraction"] = un_frac
+    # The same two rules, using what TLS measured (the numbers the real pipeline gives PCE).
+    ph_frac_t = ph["pce_inside_tls_values"] / ph["found_by_tls"] if ph["found_by_tls"] else None
+    un_frac_t = un["pce_miss_tls_values"] / un["found_by_tls"] if un["found_by_tls"] else None
+    out["physical_kept_fraction_tls_values"] = ph_frac_t
+    out["unphysical_rejected_fraction_tls_values"] = un_frac_t
+    # How many planets have a dip length TLS can try at all, and how many of those it found.
+    out["tls_range"] = {
+        group: {flag: {"planets": sum(s["group"] == group and s.get("duration_in_tls_range") == flag
+                                      for s in scores),
+                       "found": sum(s["group"] == group and s.get("duration_in_tls_range") == flag
+                                    and s["match"] == "match" for s in scores)}
+                for flag in ("yes", "no")}
+        for group in ("physical", "unphysical")}
 
     def rule(frac, minimum):
         if not out["complete"]:
@@ -169,6 +197,8 @@ def summarize(scores: list[dict], n_total: int,
 
     out["rule_physical"] = rule(ph_frac, physical_min)
     out["rule_unphysical"] = rule(un_frac, unphysical_min)
+    out["rule_physical_tls_values"] = rule(ph_frac_t, physical_min)
+    out["rule_unphysical_tls_values"] = rule(un_frac_t, unphysical_min)
     out["thresholds"] = {"period_tolerance": PERIOD_TOLERANCE,
                          "physical_kept_min": physical_min,
                          "unphysical_miss_min": unphysical_min,
@@ -180,7 +210,120 @@ def _pct(x):
     return "n/a" if x is None else f"{100 * x:.1f}%"
 
 
-def render_markdown(star: str, sector, summ: dict, scores: list[dict]) -> str:
+def _cell(v) -> str:
+    if v is None or v == "":
+        return ""
+    if isinstance(v, float):
+        return "nan" if v != v else f"{v:.5g}"
+    return str(v)
+
+
+def _table(header: list[str], rows: list[list]) -> list[str]:
+    out = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    out += ["| " + " | ".join(_cell(c) for c in r) + " |" for r in rows]
+    return out
+
+
+RUN_DETAIL_FIELDS = [
+    ("Source light curve file", "source_lightcurve"),
+    ("Source file SHA-256", "source_sha256"),
+    ("Data points", "n_points"),
+    ("Observation length (days)", "baseline_days"),
+    ("Random seed", "seed"),
+    ("Physical planets injected", "n_physical"),
+    ("Unphysical planets injected", "n_unphysical"),
+    ("Shortest injected period (days)", "p_min_days"),
+    ("Longest injected period (days)", "p_max_days"),
+    ("Star mass (solar masses)", "stellar_mass_msun"),
+    ("Star radius (solar radii)", "stellar_radius_rsun"),
+    ("Transit-model software (batman) version", "batman_version"),
+]
+
+
+def summ_tls_range(scores: list[dict]) -> dict:
+    return summarize(scores, len(scores))["tls_range"]
+
+
+def _detail_sections(settings: dict, pce: dict, scores: list[dict], manifest: list[dict]) -> list[str]:
+    """Everything that would otherwise only live in the files deleted after scoring."""
+    lines: list[str] = []
+    if settings:
+        lines += ["", "## Star and run details"]
+        for label, key in RUN_DETAIL_FIELDS:
+            if key in settings:
+                value = settings[key]
+                if key == "source_lightcurve":
+                    value = Path(str(value)).name
+                lines.append(f"- {label}: {_cell(value)}")
+        lines += ["", "Assumptions used when building the fake planets (none has a published source):"]
+        for key, value in settings.get("assumptions", {}).items():
+            lines.append(f"- {key}: {value}")
+    reach = (settings or {}).get("tls_reach")
+    if reach:
+        lines += ["", "## TLS's own limits on this star", "",
+                  "TLS (as run_tls_standalone.py calls it) only tries periods from "
+                  f"{_cell(reach.get('tls_period_min_days'))} to {_cell(reach.get('tls_period_max_days'))} "
+                  "days, and for each period only dip lengths between a floor and a ceiling. "
+                  "A dip outside that range cannot be measured at its true length. The fake planets "
+                  "start above TLS's shortest period.", ""]
+        lines += _table(["Period (d)", "TLS floor (h)", "TLS ceiling (h)", "PCE widest zone (h)"],
+                        [[d["period_days"], d["tls_floor_hours"], d["tls_ceiling_hours"],
+                          d["pce_widest_hours"]] for d in reach.get("duration_limits", [])])
+        rng_long = reach.get("long_planet_period_range_days")
+        lines += ["", "- 'Long' unphysical planets (dip at least 10% longer than PCE's widest zone, "
+                  "but inside TLS's ceiling): "
+                  + (f"{(settings or {}).get('n_long_planets')} planets with periods "
+                     f"{_cell(rng_long[0])} to {_cell(rng_long[1])} days."
+                     if rng_long else "none, because on no period can a dip be both longer than "
+                     "PCE allows and inside what TLS can measure on this star.")]
+        tr = summ_tls_range(scores)
+        lines += ["", "Planets whose injected dip length is inside TLS's range for their period "
+                  "(planets / found by TLS):", ""]
+        lines += _table(["Group", "Inside TLS range", "Outside TLS range"],
+                        [[g.capitalize(), f"{tr[g]['yes']['planets']} / {tr[g]['yes']['found']}",
+                          f"{tr[g]['no']['planets']} / {tr[g]['no']['found']}"]
+                         for g in ("physical", "unphysical")])
+    if pce:
+        rp = pce.get("run_params", {})
+        lines += ["", "## PCE zones used", "",
+                  f"PCE was run with an observation length of {_cell(rp.get('observation_baseline_days'))} "
+                  f"days and at least {_cell(rp.get('min_transits'))} transits. "
+                  "Dip length is in hours; dip depth is a fraction of the star's light.", ""]
+        zrows = []
+        for name in ("zone1", "zone2"):
+            z = pce.get("zone_map", {}).get(name)
+            if z:
+                zrows.append([name[:-1].capitalize() + " " + name[-1],
+                              z.get("period_min"), z.get("period_max"),
+                              z.get("duration_min"), z.get("duration_max"),
+                              z.get("depth_min"), z.get("depth_max")])
+        lines += _table(["Zone", "Period min (d)", "Period max (d)", "Dip length min (h)",
+                         "Dip length max (h)", "Depth min", "Depth max"], zrows)
+    secs = [float(s["tls_seconds"]) for s in scores
+            if isinstance(s.get("tls_seconds"), (int, float))]
+    if secs:
+        lines += ["", "## TLS time",
+                  f"- Total over {len(secs)} planets: {sum(secs) / 60:.1f} minutes",
+                  f"- Average per planet: {sum(secs) / len(secs):.1f} seconds "
+                  f"(longest {max(secs):.1f} seconds)"]
+    lines += ["", "## All planets: what TLS found and where PCE puts it", "",
+              "Injected values are the true ones. `match` is match, half, double or other. "
+              "Zone columns are zone1, zone2 or miss; the `missed` columns say which "
+              "measures were outside both zones.", ""]
+    lines += _table(SCORE_COLUMNS, [[s.get(c) for c in SCORE_COLUMNS] for s in scores])
+    if manifest:
+        cols = ["planet_id", "t0_btjd", "radius_ratio", "a_over_rs", "impact_parameter",
+                "inclination_deg", "n_transits_in_data", "max_physical_duration_hours",
+                "duration_ratio", "pce_duration_max_hours", "tls_duration_floor_hours",
+                "tls_duration_ceiling_hours"]
+        lines += ["", "## How each fake planet was built", ""]
+        lines += _table(cols, [[r.get(c) for c in cols] for r in manifest])
+    return lines
+
+
+def render_markdown(star: str, sector, summ: dict, scores: list[dict],
+                    settings: dict | None = None, pce: dict | None = None,
+                    manifest: list[dict] | None = None, files_note: str | None = None) -> str:
     ph, un = summ["physical"], summ["unphysical"]
     th = summ["thresholds"]
     lines = [
@@ -188,17 +331,22 @@ def render_markdown(star: str, sector, summ: dict, scores: list[dict]) -> str:
         "## At a glance",
         f"- Planets scored: {summ['n_scored']} of {summ['n_planets_total']}"
         + ("" if summ["complete"] else "  (PARTIAL: no pass or fail is declared)"),
-        f"- Physical planets, rule (at least {100 * th['physical_kept_min']:.0f}% kept by PCE): "
-        f"**{summ['rule_physical']}**",
-        f"- Unphysical planets, rule ({100 * th['unphysical_miss_min']:.0f}% rejected by PCE): "
-        f"**{summ['rule_unphysical']}**", "",
+        f"- Physical planets, rule (at least {100 * th['physical_kept_min']:.0f}% kept by PCE), "
+        f"on the injected (true) values: **{summ['rule_physical']}**",
+        f"- Unphysical planets, rule ({100 * th['unphysical_miss_min']:.0f}% rejected by PCE), "
+        f"on the injected (true) values: **{summ['rule_unphysical']}**",
+        f"- Physical planets, same rule, on the values TLS measured (what the real pipeline "
+        f"gives PCE): **{summ['rule_physical_tls_values']}**",
+        f"- Unphysical planets, same rule, on the values TLS measured: "
+        f"**{summ['rule_unphysical_tls_values']}**", "",
         "## What was counted",
         f"- TLS \"found\" a planet if its best period was within "
         f"{100 * th['period_tolerance']:.0f}% of the injected period.",
         "- \"Inside PCE's zones\" means period, dip length and dip depth are all inside "
         "Zone 1 or Zone 2. \"Miss\" means at least one is outside both.",
-        "- This uses the injected (true) values. Planets TLS did not find count for or "
-        "against nothing.", "",
+        "- The first two rules use the injected (true) values. The last two use the period, "
+        "dip length and dip depth that TLS measured, which is all PCE sees in a real run. "
+        "Planets TLS did not find count for or against nothing.", "",
         "## Results", "",
         "| Group | Scored | TLS found | TLS missed | Half / double period | PCE inside | PCE miss |",
         "|---|---|---|---|---|---|---|",
@@ -212,7 +360,9 @@ def render_markdown(star: str, sector, summ: dict, scores: list[dict]) -> str:
     ]
     for kind, d in summ["unphysical_by_kind"].items():
         lines.append(f"- {kind}: {d['found']} / {d['pce_miss_injected']}")
-    lines += ["", "Same check using the values TLS measured (what the real pipeline sees):",
+    lines += ["", f"Same check using the values TLS measured: physical planets kept "
+              f"{_pct(summ['physical_kept_fraction_tls_values'])}, unphysical planets rejected "
+              f"{_pct(summ['unphysical_rejected_fraction_tls_values'])} (of those TLS found).",
               f"- Physical: {ph['pce_inside_tls_values']} inside, {ph['pce_miss_tls_values']} miss",
               f"- Unphysical: {un['pce_inside_tls_values']} inside, {un['pce_miss_tls_values']} miss"]
 
@@ -232,11 +382,15 @@ def render_markdown(star: str, sector, summ: dict, scores: list[dict]) -> str:
             lines.append(f"| {s['planet_id']} | {s['period_injected']:.4g} | "
                          f"{s['duration_hours_injected']:.3g} | {s['depth_injected']:.3g} | "
                          f"{s['pce_missed_injected'] or 'none'} |")
+    lines += _detail_sections(settings or {}, pce or {}, scores, manifest or [])
     lines += ["", "## What this does not show",
               "- It covers one star. A pass here says PCE behaved on this star, not in general.",
               "- Every threshold above is an assumption without a published source.",
               "- The fake planets use circular orbits and one fixed limb-darkening value, so "
-              "real planets with other shapes are not covered.", ""]
+              "real planets with other shapes are not covered."]
+    if files_note:
+        lines += ["", "## Files", files_note]
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -270,8 +424,37 @@ def parse_only(text: str | None) -> set[int] | None:
         raise ValueError(f"--only must be a comma-separated list of planet numbers, got {text!r}")
 
 
+def clean_up(folder: Path) -> tuple[int, list[str]]:
+    """Delete the injected light curves and every intermediate file; keep the report.
+
+    Only the known names are touched, never the whole folder. Returns
+    (number of light curves deleted, list of things that could not be deleted).
+    """
+    folder = Path(folder)
+    removed, problems = 0, []
+    for path in sorted(folder.glob(INJECTED_GLOB)):
+        try:
+            path.unlink()
+            removed += 1
+        except OSError as exc:
+            problems.append(f"{path.name} ({exc})")
+    for name in CLEANUP_DIRS:
+        if (folder / name).is_dir():
+            try:
+                shutil.rmtree(folder / name)
+            except OSError as exc:
+                problems.append(f"{name}/ ({exc})")
+    for name in CLEANUP_FILES:
+        if (folder / name).exists():
+            try:
+                (folder / name).unlink()
+            except OSError as exc:
+                problems.append(f"{name} ({exc})")
+    return removed, problems
+
+
 def run(folder: Path, only: set[int] | None = None, py_tls: Path = DEFAULT_PY_TLS,
-        tol: float = PERIOD_TOLERANCE, runner=default_runner) -> dict:
+        tol: float = PERIOD_TOLERANCE, runner=default_runner, keep_files: bool = False) -> dict:
     folder = Path(folder)
     for name in ("manifest.csv", "pce_zones.json", "settings.json"):
         if not (folder / name).exists():
@@ -315,9 +498,32 @@ def run(folder: Path, only: set[int] | None = None, py_tls: Path = DEFAULT_PY_TL
     summ = summarize(scores, len(manifest))
     summ["star_id"], summ["sector"] = star, sector
     summ["seconds_this_run"] = round(time.perf_counter() - t_start, 1)
-    write_scores(folder / "scores.csv", scores)
-    (folder / "summary.json").write_text(json.dumps(summ, indent=2))
-    (folder / "summary.md").write_text(render_markdown(star, sector, summ, scores))
+    report = folder / REPORT_NAME
+    full = dict(settings=settings, pce=pce, manifest=manifest)
+
+    if not summ["complete"] or keep_files:
+        # Partial run (carry on later) or --keep-files: keep every file.
+        write_scores(folder / "scores.csv", scores)
+        (folder / "summary.json").write_text(json.dumps(summ, indent=2))
+        note = None if not summ["complete"] else "All files were kept (--keep-files)."
+        report.write_text(render_markdown(star, sector, summ, scores, files_note=note, **full))
+        summ["cleaned_up"] = False
+        return summ
+
+    note = (f"After scoring, the {len(manifest)} injected light curves ({INJECTED_GLOB}), the "
+            f"per-planet TLS outputs ({CLEANUP_DIRS[0]}/), " + ", ".join(CLEANUP_FILES)
+            + " were deleted. Everything in them is in this report. To keep them, run "
+            "score_injections.py with --keep-files.")
+    report.write_text(render_markdown(star, sector, summ, scores, files_note=note, **full))
+    if not report.exists() or report.stat().st_size == 0:
+        raise RuntimeError(f"Could not write {report}; nothing was deleted.")
+    removed, problems = clean_up(folder)
+    if problems:
+        with open(report, "a") as f:
+            f.write("\nCould not delete: " + "; ".join(problems) + "\n")
+        print("WARNING: could not delete: " + "; ".join(problems), file=sys.stderr)
+    summ["cleaned_up"] = True
+    summ["light_curves_deleted"] = removed
     return summ
 
 
@@ -327,13 +533,16 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--only", default=None,
                    help="Comma-separated planet numbers to run, e.g. 10,40,60 (gives a PARTIAL result)")
     p.add_argument("--python-tls", type=Path, default=DEFAULT_PY_TLS)
+    p.add_argument("--keep-files", action="store_true",
+                   help="Do not delete the injected light curves and intermediate files "
+                        "after a complete run")
     return p.parse_args(argv)
 
 
 def main(argv=None) -> int:
     a = parse_args(argv)
     try:
-        summ = run(a.folder, parse_only(a.only), a.python_tls)
+        summ = run(a.folder, parse_only(a.only), a.python_tls, keep_files=a.keep_files)
     except (ValueError, RuntimeError) as exc:
         print(f"\nERROR: {exc}", file=sys.stderr)
         return 1
@@ -344,7 +553,11 @@ def main(argv=None) -> int:
           f" ({_pct(summ['physical_kept_fraction'])}) -> {summ['rule_physical']}")
     print(f"Unphysical : TLS found {un['found_by_tls']}, PCE rejected {un['pce_miss_injected']}"
           f" ({_pct(summ['unphysical_rejected_fraction'])}) -> {summ['rule_unphysical']}")
-    print(f"Report: {a.folder / 'summary.md'}")
+    if summ["cleaned_up"]:
+        print(f"Deleted {summ['light_curves_deleted']} injected light curves and all "
+              f"intermediate files. Kept only: {a.folder / REPORT_NAME}")
+    else:
+        print(f"Report: {a.folder / REPORT_NAME}")
     print("=" * 60)
     return 0
 

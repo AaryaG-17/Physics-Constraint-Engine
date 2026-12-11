@@ -39,6 +39,34 @@ def _write_log(path, rows):
             w.writerow(r)
 
 
+MASS, RADIUS = 1.1, 1.19
+
+
+def fake_pce(mass=MASS, radius=RADIUS, widest_scale=1.0, star="TIC_4328"):
+    """A PCE result shaped like the real one. Its widest allowed dip follows TLS's own rule
+    before TLS's partial-transit allowance, as the real PCE zones do (checked on TIC_1275)."""
+    periods = np.geomspace(0.14, 200.0, 90)
+    widest = np.array([it._tls_t14_hours(p, mass + 0.14, radius + 0.05, small=False)
+                       for p in periods]) * widest_scale
+
+    def zone(scale):
+        return {"period_min": 0.14, "period_max": 13.0, "duration_min": 0.2,
+                "duration_max": float(widest.max() * scale), "depth_min": 2e-4, "depth_max": 0.04,
+                "period_duration_envelope": {"periods": periods.tolist(),
+                                             "duration_min": (0.2 * widest / widest.max()).tolist(),
+                                             "duration_max": (widest * scale).tolist()}}
+
+    return {"star_id": star, "run_params": {"observation_baseline_days": 26.0, "min_transits": 2},
+            "zone_map": {"zone1": zone(0.94), "zone2": zone(1.0),
+                         "stellar": {"mass_msun": mass, "mass_err_lo_msun": 0.12,
+                                     "mass_err_hi_msun": 0.14, "radius_rsun": radius,
+                                     "radius_err_lo_rsun": 0.06, "radius_err_hi_rsun": 0.05}}}
+
+
+def make_reach(baseline=26.0, **kw):
+    return it.reach_from_pce(fake_pce(**kw), baseline)
+
+
 class TestFileName:
     def test_reads_star_and_sector(self):
         p = "data/real_lightcurves/TIC_4328_sector38_spoc120s_flat.fits"
@@ -137,7 +165,8 @@ class TestTransitCount:
 class TestDrawPlanets:
     def setup_method(self):
         self.t = _time()
-        self.planets = it.draw_planets(self.t, 1.1, 1.19, 20, 20, seed=7)
+        self.reach = make_reach(float(self.t[-1] - self.t[0]))
+        self.planets = it.draw_planets(self.t, 1.1, 1.19, 20, 20, seed=7, reach=self.reach)
 
     def test_counts_and_groups(self):
         g = [p["group"] for p in self.planets]
@@ -149,11 +178,11 @@ class TestDrawPlanets:
         assert [p["planet_id"] for p in self.planets] == list(range(1, 41))
 
     def test_same_seed_same_planets(self):
-        again = it.draw_planets(self.t, 1.1, 1.19, 20, 20, seed=7)
+        again = it.draw_planets(self.t, 1.1, 1.19, 20, 20, seed=7, reach=self.reach)
         assert again == self.planets
 
     def test_different_seed_different_planets(self):
-        other = it.draw_planets(self.t, 1.1, 1.19, 20, 20, seed=8)
+        other = it.draw_planets(self.t, 1.1, 1.19, 20, 20, seed=8, reach=self.reach)
         assert other != self.planets
 
     def test_periods_inside_search_limits(self):
@@ -183,10 +212,16 @@ class TestDrawPlanets:
         phys = [p["radius_ratio"] for p in self.planets if p["group"] == "physical"]
         assert min(deep) >= it.K_DEEP[0] > max(phys)
 
-    def test_long_planets_are_much_longer_than_physics_allows(self):
-        for p in self.planets:
-            if p["kind"] == "long":
-                assert p["duration_ratio"] >= 2.3
+    def test_long_planets_are_longer_than_pce_allows_but_inside_tls_reach(self):
+        longs = [p for p in self.planets if p["kind"] == "long"]
+        assert longs
+        for p in longs:
+            assert p["duration_hours"] >= it.LONG_OVER_PCE * p["pce_duration_max_hours"] * (1 - 1e-9)
+            assert p["duration_hours"] <= it.LONG_TLS_SHARE * p["tls_duration_ceiling_hours"] * (1 + 1e-9)
+            assert p["duration_inside_tls_range"] == "yes"
+            assert it.LONG_K[0] <= p["radius_ratio"] <= it.LONG_K[1]
+            assert p["impact_parameter"] <= it.LONG_B_MAX
+            assert p["duration_ratio"] > 1.0
 
     def test_other_star_gives_other_orbit_sizes(self):
         small = it.draw_planets(self.t, 0.82, 0.92, 5, 0, seed=7)
@@ -207,9 +242,182 @@ class TestDrawPlanets:
             it.draw_planets(short, 1.1, 1.19, 1, 0, seed=1)
 
 
+class TestReach:
+    def test_floor_is_below_ceiling_at_every_period(self):
+        r = make_reach()
+        for p in (0.7, 1, 2, 5, 10, 13):
+            assert r.tls_duration_floor(p) < r.tls_duration_ceiling(p)
+
+    def test_ceiling_uses_the_stars_upper_values(self):
+        small = it.Reach(1.1, 1.0, 1.1, 1.19, 1.1, 1.19, 26.0, lambda p: 1.0)
+        big = it.Reach(1.1, 1.0, 1.3, 1.19, 1.1, 1.4, 26.0, lambda p: 1.0)
+        assert big.tls_duration_ceiling(5.0) > small.tls_duration_ceiling(5.0)
+
+    def test_floor_uses_the_stars_lower_values(self):
+        wide = it.Reach(1.1, 0.5, 1.1, 1.19, 0.6, 1.19, 26.0, lambda p: 1.0)
+        tight = it.Reach(1.1, 1.0, 1.1, 1.19, 1.1, 1.19, 26.0, lambda p: 1.0)
+        assert wide.tls_duration_floor(5.0) < tight.tls_duration_floor(5.0)
+
+    def test_ceiling_is_never_more_than_12_percent_of_the_period_plus_allowance(self):
+        r = it.Reach(1.1, 1.0, 1.1, 1.19, 1.1, 30.0, 26.0, lambda p: 1.0)   # absurdly big star
+        for p in (0.5, 3.0, 12.0):
+            assert r.tls_duration_ceiling(p) <= it.TLS_MAX_PERIOD_SHARE * p * 24 * (1 + p / 26.0) + 1e-9
+
+    def test_allowance_grows_with_period(self):
+        r = make_reach()
+        ratios = [r.tls_duration_ceiling(p) / it._tls_t14_hours(p, r.mass_hi, r.radius_hi, False)
+                  for p in (1.0, 5.0, 12.0)]
+        assert ratios == sorted(ratios) and ratios[0] > 1.0
+
+    def test_shortest_period_is_an_orbit_three_stellar_radii_across(self):
+        r = make_reach()
+        assert it.a_over_rs(r.tls_period_min(), MASS, RADIUS) == pytest.approx(3.0, rel=1e-6)
+
+    def test_reach_reads_star_values_and_pce_zone(self):
+        r = it.reach_from_pce(fake_pce(), 26.0)
+        assert (r.mass_lo, r.mass_hi) == pytest.approx((MASS - 0.12, MASS + 0.14))
+        assert (r.radius_lo, r.radius_hi) == pytest.approx((RADIUS - 0.06, RADIUS + 0.05))
+        # the widest zone wins over the narrow one
+        assert r.pce_duration_max(5.0) == pytest.approx(
+            it._tls_t14_hours(5.0, MASS + 0.14, RADIUS + 0.05, small=False), rel=1e-3)
+
+    @pytest.mark.parametrize("drop", ["stellar", "zone1", "zone2"])
+    def test_missing_pce_data_is_error(self, drop):
+        pce = fake_pce()
+        pce["zone_map"].pop(drop)
+        with pytest.raises(ValueError, match="cannot work out what TLS can reach"):
+            it.reach_from_pce(pce, 26.0)
+
+    def test_missing_uncertainty_is_error(self):
+        pce = fake_pce()
+        del pce["zone_map"]["stellar"]["mass_err_hi_msun"]
+        with pytest.raises(ValueError, match="mass_err_hi_msun"):
+            it.reach_from_pce(pce, 26.0)
+
+    def test_bounds_that_are_not_positive_are_error(self):
+        pce = fake_pce()
+        pce["zone_map"]["stellar"]["mass_err_lo_msun"] = 5.0
+        with pytest.raises(ValueError, match="not positive"):
+            it.reach_from_pce(pce, 26.0)
+
+    @pytest.mark.parametrize("period,k,b", [(1.0, 0.05, 0.0), (5.0, 0.1, 0.2), (11.0, 0.15, 0.1)])
+    def test_orbit_for_a_wanted_dip_length_inverts_the_dip_length_rule(self, period, k, b):
+        a = it.a_over_rs(period, MASS, RADIUS)
+        dur = it.duration_hours(period, a, k, b)
+        assert it.a_over_rs_for_duration(period, dur, k, b) == pytest.approx(a, rel=1e-9)
+
+    def test_impossible_dip_length_is_error(self):
+        with pytest.raises(ValueError, match="No orbit"):
+            it.a_over_rs_for_duration(1.0, 30.0, 0.1, 0.0)    # longer than half the period
+
+    def test_matches_tls_itself(self):
+        tls_grid = pytest.importorskip("transitleastsquares.grid")
+        r = make_reach()
+        for p in (0.8, 2.0, 6.0, 12.0):
+            for small, mass, radius in ((False, r.mass_hi, r.radius_hi), (True, r.mass_lo, r.radius_lo)):
+                theirs = tls_grid.T14(R_s=radius, M_s=mass, P=p, small=small) * p * 24.0
+                assert it._tls_t14_hours(p, mass, radius, small) == pytest.approx(theirs, rel=1e-6)
+        periods = tls_grid.period_grid(R_star=RADIUS, M_star=MASS, time_span=26.0)
+        assert r.tls_period_min() == pytest.approx(float(periods.min()), rel=0.01)
+
+
+class TestLongRange:
+    def test_range_exists_and_is_at_long_periods(self):
+        r = make_reach()
+        rng = it.long_period_range(r, 0.62, 13.0)
+        assert rng is not None and 0.62 < rng[0] < rng[1] == 13.0
+        for p in np.linspace(rng[0], rng[1], 25):
+            assert it.LONG_TLS_SHARE * r.tls_duration_ceiling(p) >= it.LONG_OVER_PCE * r.pce_duration_max(p)
+
+    def test_no_range_when_pce_allows_as_much_as_tls_can_measure(self):
+        r = make_reach(widest_scale=1.6)          # PCE's zone as wide as TLS's ceiling
+        assert it.long_period_range(r, 0.62, 13.0) is None
+
+    def test_range_starts_at_the_same_share_of_the_data_length_for_any_data_length(self):
+        # TLS's allowance depends on period / data length only, so the window scales with it.
+        short = it.long_period_range(make_reach(26.0), 0.62, 13.0)
+        long_ = it.long_period_range(make_reach(260.0), 0.62, 130.0)
+        assert short is not None and long_ is not None
+        assert long_[0] / 130.0 == pytest.approx(short[0] / 13.0, rel=0.05)
+
+
+class TestDrawPlanetsWithReach:
+    def setup_method(self):
+        self.t = _time()
+        self.base = float(self.t[-1] - self.t[0])
+        self.reach = make_reach(self.base)
+
+    def draw(self, n_phys=20, n_unphys=20, seed=7, reach="default", **kw):
+        reach = self.reach if reach == "default" else reach
+        return it.draw_planets(self.t, MASS, RADIUS, n_phys, n_unphys, seed, reach=reach, **kw)
+
+    def test_no_planet_is_below_tls_shortest_period(self):
+        floor = self.reach.tls_period_min() * it.TLS_PERIOD_MARGIN
+        assert all(p["period_days"] >= floor for p in self.draw())
+
+    def test_without_reach_all_unphysical_planets_are_deep_and_no_tls_columns(self):
+        planets = self.draw(reach=None)
+        assert {p["kind"] for p in planets if p["group"] == "unphysical"} == {"deep"}
+        assert all("tls_duration_ceiling_hours" not in p for p in planets)
+
+    def test_no_long_window_means_all_unphysical_planets_are_deep(self):
+        planets = self.draw(reach=make_reach(self.base, widest_scale=1.6))
+        assert {p["kind"] for p in planets if p["group"] == "unphysical"} == {"deep"}
+        assert sum(p["group"] == "unphysical" for p in planets) == 20
+
+    def test_range_flag_matches_floor_and_ceiling(self):
+        for p in self.draw():
+            inside = p["tls_duration_floor_hours"] <= p["duration_hours"] <= p["tls_duration_ceiling_hours"]
+            assert p["duration_inside_tls_range"] == ("yes" if inside else "no")
+
+    def test_every_planet_records_pce_widest_dip(self):
+        for p in self.draw():
+            assert p["pce_duration_max_hours"] == pytest.approx(self.reach.pce_duration_max(p["period_days"]))
+
+    def test_physical_planets_stay_inside_pce_widest_dip(self):
+        for p in self.draw():
+            if p["group"] == "physical":
+                assert p["duration_hours"] <= p["pce_duration_max_hours"]
+
+    def test_long_planets_all_dip_at_least_twice_and_orbit_outside_the_star(self):
+        for p in self.draw(n_phys=2, n_unphys=40):
+            if p["kind"] == "long":
+                assert p["n_transits_in_data"] >= 2 and p["a_over_rs"] >= it.MIN_A_OVER_RS
+
+    def test_long_planets_keep_their_requested_dip_length_in_the_geometry(self):
+        for p in self.draw(n_phys=2, n_unphys=20):
+            if p["kind"] == "long":
+                again = it.duration_hours(p["period_days"], p["a_over_rs"], p["radius_ratio"],
+                                          p["impact_parameter"])
+                assert again == pytest.approx(p["duration_hours"], rel=1e-9)
+
+    def test_same_seed_gives_same_planets(self):
+        assert self.draw(seed=3) == self.draw(seed=3)
+
+    def test_odd_number_of_unphysical_planets_splits_deep_and_long(self):
+        kinds = [p["kind"] for p in self.draw(n_phys=1, n_unphys=5)]
+        assert kinds.count("long") == 2 and kinds.count("deep") == 3
+
+
+class TestReachSummary:
+    def test_summary_has_what_the_report_needs(self):
+        r = make_reach()
+        s = it.reach_summary(r, 0.62, 13.0, (3.5, 13.0))
+        assert s["tls_period_min_days"] == pytest.approx(r.tls_period_min())
+        assert s["long_planet_period_range_days"] == [3.5, 13.0]
+        assert len(s["duration_limits"]) == 8
+        assert s["duration_limits"][0]["period_days"] == pytest.approx(0.62)
+        assert s["duration_limits"][-1]["tls_ceiling_hours"] == pytest.approx(r.tls_duration_ceiling(13.0))
+        json.dumps(s)                                   # must be saveable
+
+    def test_summary_records_no_long_range(self):
+        assert it.reach_summary(make_reach(), 0.62, 13.0, None)["long_planet_period_range_days"] is None
+
+
 class TestManifest:
     def test_columns_and_rows(self, tmp_path):
-        planets = it.draw_planets(_time(), 1.1, 1.19, 3, 2, seed=3)
+        t = _time()
+        planets = it.draw_planets(t, 1.1, 1.19, 3, 2, seed=3, reach=make_reach(float(t[-1] - t[0])))
         for p in planets:
             p.update(star_id="TIC_4328", sector=38, depth_injected=0.001,
                      file=f"inj_{p['planet_id']:04d}.fits")
@@ -219,6 +427,7 @@ class TestManifest:
         assert list(rows[0].keys()) == it.MANIFEST_COLUMNS
         assert len(rows) == 5
         assert {r["group"] for r in rows} == {"physical", "unphysical"}
+        assert all(r["tls_duration_ceiling_hours"] and r["pce_duration_max_hours"] for r in rows)
 
 
 class TestRunPce:
@@ -322,9 +531,7 @@ class TestEndToEnd:
 
         def runner(cmd):
             out = Path(cmd[cmd.index("--output-dir") + 1])
-            (out / f"{star}.json").write_text(json.dumps(
-                {"star_id": star, "zone_map": {"stellar": {
-                    "mass_msun": 1.1, "radius_rsun": 1.19}}}))
+            (out / f"{star}.json").write_text(json.dumps(fake_pce(star=star)))
             return 0
 
         res = it.run(lc_path, n_physical=3, n_unphysical=2, seed=5,
@@ -338,6 +545,12 @@ class TestEndToEnd:
         settings = json.loads((out / "settings.json").read_text())
         assert settings["seed"] == 5 and settings["stellar_mass_msun"] == 1.1
         assert settings["source_sha256"] == it.sha256_of(lc_path)
+        reach = settings["tls_reach"]
+        assert reach["tls_period_min_days"] > 0 and len(reach["duration_limits"]) == 8
+        assert settings["n_long_planets"] == sum(r["kind"] == "long" for r in rows)
+        assert all(r["tls_duration_ceiling_hours"] and r["duration_inside_tls_range"] in ("yes", "no")
+                   for r in rows)
+        assert all(float(r["period_days"]) >= reach["tls_period_min_days"] for r in rows)
 
         back, _, _ = it.read_lightcurve(out / rows[0]["file"])
         assert len(back) == len(t)
