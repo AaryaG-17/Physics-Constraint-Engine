@@ -153,6 +153,20 @@ The tests skipped in `.venv` need packages that only `.venv-tls` has. The counts
 
 Anything that downloads data (stellar values from TIC-8, TESS light curves from MAST) needs internet access.
 
+## What the tests cover ##
+
+Physics (test_physics.py, 64 tests): the formulas for orbit size, transit duration, depth, the Roche limit, and the maximum period.
+
+Monte Carlo and zones (test_sampler.py, test_classifier.py): the split-normal draws, the 90% and 50% percentile zones, and their edge cases.
+
+Stellar values and downloads (test_fetcher.py, test_fetch_lightcurve.py): TIC-8 and Gaia lookups, the cache, and flattening. The network calls are simulated, so no test downloads anything.
+
+TLS comparison (test_compare_pce_tls.py, test_run_star.py, test_make_report.py): the verdict rules, the thresholds, the per-star run and log, and the report text.
+
+Injection test (test_inject_transits.py, test_score_injections.py): the fake-planet geometry, TLS's limits, the long-planet design, the pass rules, the report sections, and the cleanup.
+
+Integration (tests/integration/test_pipeline.py, 22 tests): the PCE pipeline run end to end.
+
 ---
 
 ## Documentation
