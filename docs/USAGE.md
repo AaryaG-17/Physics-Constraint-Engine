@@ -65,7 +65,7 @@ Change the flattening window (default 1.0 day):
 
 - `data/star_runs/TIC_4328/report_sector38.md`: a Markdown report with a plain-English summary, the star's values, what PCE predicted, what TLS found, and the comparison.
 - One new row in `data/runs_log.csv`. Failed runs are logged too.
-- Everything else (the downloaded light curve and the intermediate files) is deleted when the run ends.
+- The downloaded light curve and the intermediate files are kept in a temporary `data/star_runs/.work_*` folder, which is deleted when the run ends. The deletion ignores errors, so a folder that cannot be deleted (for example, a file still open in another program) stays behind. Such folders hold no results and can be deleted by hand.
 
 Running the same star and sector again replaces its report. The log keeps every run.
 
@@ -180,7 +180,7 @@ Writes `data/tls_runs/TIC_4328.json`. TLS takes the star's mass and radius from 
 .venv/bin/python experiments/run_pce_standalone.py TIC_4328 --baseline 26.36
 ```
 
-`--baseline` is how many days of data there are. Use the number from the light curve's record (the TLS step prints it too), so PCE and TLS use the same data length.
+`--baseline` is how many days of data there are. Use the number from the light curve's record. `run_tls_standalone.py` saves it as `observation_baseline_days` in `data/tls_runs/<star>.json`, so PCE and TLS use the same data length.
 
 Options: `--min-transits {2,3}`, `--min-depth 0.0002`, `--n-samples 10000`, `--seed 42`, `--force-refetch` (ignore the cached star values), `--output-dir PATH`.
 
@@ -240,7 +240,7 @@ Scoring runs TLS on every fake planet, about a minute or two each, so a full set
 .venv-tls/bin/python -m pytest -q
 ```
 
-Expected: `450 passed, 19 skipped` in `.venv`, and `469 passed` in `.venv-tls`. The tests that are skipped in `.venv` need packages that only `.venv-tls` has. No test downloads data.
+Expected: every test passes in each environment. The passed and skipped counts depend on which packages are installed; the tests skipped in `.venv` need packages that only `.venv-tls` has. With every package from both requirements files installed, the suite gave 513 passed and 11 skipped. No test downloads data.
 
 Run one test file:
 

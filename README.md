@@ -145,11 +145,11 @@ Each requirements file lists only what that environment needs, with exact versio
 Check the install:
 
 ```bash
-.venv/bin/python -m pytest -q        # 450 passed, 19 skipped
-.venv-tls/bin/python -m pytest -q    # 469 passed
+.venv/bin/python -m pytest -q        # all tests pass; the last line gives the passed and skipped counts
+.venv-tls/bin/python -m pytest -q    # all tests pass
 ```
 
-The 19 tests skipped in `.venv` need the packages in `.venv-tls`.
+The tests skipped in `.venv` need packages that only `.venv-tls` has. The counts depend on which packages are installed, so compare with your own run rather than a fixed number. With every package from both requirements files installed, the suite gave 513 passed and 11 skipped.
 
 Anything that downloads data (stellar values from TIC-8, TESS light curves from MAST) needs internet access.
 
@@ -165,7 +165,7 @@ Anything that downloads data (stellar values from TIC-8, TESS light curves from 
 ## Current status and limits
 
 - PCE and TLS run independently and are compared afterwards. PCE does not change TLS's search. In the runs so far, PCE's period zone covers nearly all of the periods TLS already searches, so PCE does not make TLS faster.
-- The injection test is built and tested. Its results on real stars have not been collected yet, so there is no measured result for how well PCE keeps real planets and rejects impossible signals.
+- The injection test is built and has been run on two quiet stars: TIC_1275 (sector 11) and TIC_4328 (sector 38). On the values TLS measured, neither run met both pass rules, so the results do not yet show how well PCE keeps real planets and rejects impossible signals. The design of the impossible ("long") planets is still under review.
 - The check against confirmed planets (`validation/`) uses a small list in `tests/fixtures/mock_data.py`. One entry in that list has the wrong planet name and is due to be corrected, so its success rate should not be relied on yet.
 - Planet orbits are assumed circular. Results use one TESS sector at a time.
 - Every cut-off without a published source is a default and is labelled as such in the reports.
